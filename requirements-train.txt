@@ -1,0 +1,6 @@
+-r requirements.txt
+torch>=2.3.0
+transformers>=4.45.0
+audiomentations>=0.36.0
+datasets>=2.20.0
+accelerate>=0.34.0

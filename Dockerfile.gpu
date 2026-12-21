@@ -1,0 +1,36 @@
+# Zero-egress NVIDIA CUDA 12.x deployment image (Hetzner GEX44 / client on-prem GPUs).
+# Build:        docker build -f Dockerfile.gpu -t asr-box:gpu .
+# Airgap CLI:   docker run --rm --gpus all --network none -v "$(pwd):/data" asr-box:gpu python3 cli.py /data/call.wav
+# Internal API: docker run --rm --gpus all -p 127.0.0.1:8000:8000 asr-box:gpu
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HF_HUB_OFFLINE=1 \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    ASR_BOX_BACKEND=whisper-turbo \
+    ASR_BOX_DEVICE=cuda \
+    ASR_BOX_COMPUTE_TYPE=int8 \
+    ASR_BOX_MODEL_PATH=/app/models/whisper-large-v3-turbo-ct2
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt /app/
+RUN pip3 install --no-cache-dir -r requirements.txt \
+    && pip3 uninstall -y onnxruntime \
+    && pip3 install --no-cache-dir onnxruntime-gpu
+
+COPY asr_box /app/asr_box
+COPY cli.py bench.py license_audit.py setup_offline.py LICENSE THIRD_PARTY_LICENSES.md /app/
+COPY examples /app/examples
+
+# Bake MIT Whisper-Large-v3-Turbo CTranslate2 + CC-BY-4.0 Parakeet INT8 weights inside the image
+RUN HF_HUB_OFFLINE=0 python3 setup_offline.py --backend both --models-dir /app/models \
+    && python3 license_audit.py
+
+EXPOSE 8000
+CMD ["uvicorn", "asr_box.server:app", "--host", "0.0.0.0", "--port", "8000"]

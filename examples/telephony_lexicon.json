@@ -1,0 +1,30 @@
+{
+  "hotwords": [
+    "Parakeet",
+    "Asterisk",
+    "AudioSocket",
+    "Hetzner",
+    "Deepgram",
+    "AssemblyAI",
+    "Speechmatics",
+    "VNPT",
+    "Viettel",
+    "Mobifone",
+    "Techcombank",
+    "Vietcombank",
+    "TPBank",
+    "MBBank",
+    "ZaloPay",
+    "Momo"
+  ],
+  "replacements": {
+    "deep gram": "Deepgram",
+    "assembly ai": "AssemblyAI",
+    "audio socket": "AudioSocket",
+    "viet com bank": "Vietcombank",
+    "tech com bank": "Techcombank",
+    "za lo pay": "ZaloPay"
+  },
+  "normalize_uk_postcodes": true,
+  "max_fuzzy_ratio": 0.86
+}

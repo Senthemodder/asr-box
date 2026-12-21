@@ -1,0 +1,37 @@
+# Model weights & caches (baked into offline Docker image or downloaded via setup_offline.py)
+models/
+weights/
+.cache/
+*.onnx
+*.onnx.data
+*.bin
+*.pt
+*.pth
+*.safetensors
+
+# Audio & private test data (NEVER commit client or dataset audio!)
+data/
+runs/
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.csv
+report.html
+report.json
+
+# Secrets & Python boilerplate
+.env
+.env.*
+*token*
+*secret*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+dist/
+build/
+.DS_Store
+Thumbs.db

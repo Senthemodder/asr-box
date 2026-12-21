@@ -1,0 +1,32 @@
+# Zero-egress CPU ONNX image for airgapped (`--network none`) inspection & internal VPC API serving.
+# Build:        docker build -f Dockerfile.cpu -t asr-box:cpu .
+# Airgap CLI:   docker run --rm --network none -v "$(pwd):/data" asr-box:cpu python cli.py /data/call.wav
+# Local HTTP:   docker run --rm -p 127.0.0.1:8000:8000 asr-box:cpu  (or attach to a `--internal` Docker network)
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HF_HUB_OFFLINE=1 \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    OMP_NUM_THREADS=4 \
+    ASR_BOX_BACKEND=parakeet \
+    ASR_BOX_DEVICE=cpu \
+    ASR_BOX_MODEL_PATH=/app/models/parakeet-tdt-0.6b-v3-int8
+
+RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt /app/
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY asr_box /app/asr_box
+COPY cli.py bench.py license_audit.py setup_offline.py LICENSE THIRD_PARTY_LICENSES.md /app/
+COPY examples /app/examples
+
+# Bake CC-BY-4.0 Parakeet INT8 weights inside the image during build, then enforce offline runtime!
+RUN HF_HUB_OFFLINE=0 python setup_offline.py --backend parakeet --models-dir /app/models \
+    && python license_audit.py
+
+EXPOSE 8000
+CMD ["uvicorn", "asr_box.server:app", "--host", "0.0.0.0", "--port", "8000"]
