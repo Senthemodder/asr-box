@@ -38,6 +38,7 @@ import jiwer
 import numpy as np
 import soundfile as sf
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoTokenizer, WhisperFeatureExtractor, WhisperForConditionalGeneration, WhisperTokenizer
@@ -467,6 +468,98 @@ def evaluate_holdout(
     return res
 
 
+class _LoRALinear(nn.Module):
+    """Zero-dependency LoRA wrapper that merges losslessly 1:1 into standard nn.Linear before CT2 export."""
+
+    def __init__(self, base: nn.Linear, r: int = 64, alpha: float = 128.0, dropout: float = 0.05) -> None:
+        super().__init__()
+        self.base = base
+        self.base.weight.requires_grad_(False)
+        if self.base.bias is not None:
+            self.base.bias.requires_grad_(False)
+        self.r = int(r)
+        self.scale = float(alpha) / float(r)
+        self.drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+        self.lora_A = nn.Parameter(torch.empty((self.r, base.in_features), dtype=torch.float32))
+        self.lora_B = nn.Parameter(torch.zeros((base.out_features, self.r), dtype=torch.float32))
+        nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5.0))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = self.base(x)
+        xd = self.drop(x)
+        delta = F.linear(F.linear(xd, self.lora_A.to(xd.dtype)), self.lora_B.to(xd.dtype)) * self.scale
+        return y + delta
+
+    @torch.no_grad()
+    def merged_linear(self) -> nn.Linear:
+        w = self.base.weight.detach().float() + (self.lora_B.detach().float() @ self.lora_A.detach().float()) * self.scale
+        out = nn.Linear(
+            self.base.in_features,
+            self.base.out_features,
+            bias=(self.base.bias is not None),
+            device=self.base.weight.device,
+            dtype=self.base.weight.dtype,
+        )
+        out.weight.copy_(w.to(self.base.weight.dtype))
+        if self.base.bias is not None and out.bias is not None:
+            out.bias.copy_(self.base.bias.detach())
+        return out
+
+
+def inject_lora_all_layers(
+    model: WhisperForConditionalGeneration,
+    r: int = 64,
+    alpha: float = 128.0,
+    dropout: float = 0.05,
+) -> Tuple[List[nn.Parameter], List[nn.Parameter]]:
+    """Inject LoRA into every encoder & decoder projection + keep conv1/conv2 8 kHz frontend full-rank trainable."""
+    target_names = {"q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"}
+    for p in model.parameters():
+        p.requires_grad = False
+
+    wrapped = 0
+    for mod in model.modules():
+        for name, child in list(mod.named_children()):
+            if name in target_names and isinstance(child, nn.Linear):
+                setattr(mod, name, _LoRALinear(child, r=r, alpha=alpha, dropout=dropout))
+                wrapped += 1
+
+    # Unfreeze 8 kHz spectrogram frontend convs + final layer norms full-rank!
+    frontend_mods = [
+        model.model.encoder.conv1,
+        model.model.encoder.conv2,
+        model.model.encoder.layer_norm,
+        model.model.decoder.layer_norm,
+    ]
+    frontend_params: List[nn.Parameter] = []
+    for fm in frontend_mods:
+        for p in fm.parameters():
+            p.requires_grad = True
+            frontend_params.append(p)
+
+    lora_params: List[nn.Parameter] = []
+    for m in model.modules():
+        if isinstance(m, _LoRALinear):
+            lora_params.extend([m.lora_A, m.lora_B])
+
+    print(f"[lora] Wrapped {wrapped} linear projections (r={r}, alpha={alpha}) + unfrozen conv1/conv2/layer_norm", flush=True)
+    return lora_params, frontend_params
+
+
+@torch.no_grad()
+def merge_lora_inplace(model: WhisperForConditionalGeneration) -> int:
+    """Fold every _LoRALinear losslessly back into standard nn.Linear for zero-overhead CTranslate2 export."""
+    merged = 0
+    for mod in model.modules():
+        for name, child in list(mod.named_children()):
+            if isinstance(child, _LoRALinear):
+                setattr(mod, name, child.merged_linear())
+                merged += 1
+    if merged:
+        print(f"[lora] Merged {merged} LoRA adapters 1:1 back into base Whisper Linear weights", flush=True)
+    return merged
+
+
 def export_ctranslate2_int8(
     model: WhisperForConditionalGeneration,
     tok: WhisperTokenizer,
@@ -529,7 +622,10 @@ def main() -> int:
     ap.add_argument("--batch-size", type=int, default=2)
     ap.add_argument("--grad-accum", type=int, default=8)
     ap.add_argument("--lr", type=float, default=2.5e-5)
-    ap.add_argument("--freeze-mid-layers", type=int, default=16, help="Freeze encoder layers [0:N) while keeping conv1/conv2 + upper encoder + full decoder trainable (0 = full-rank all 809M params)")
+    ap.add_argument("--lora-rank", type=int, default=0, help="If >0, inject full-32-layer+decoder LoRA + unfrozen conv1/conv2 and merge 1:1 before export")
+    ap.add_argument("--lora-alpha", type=float, default=128.0)
+    ap.add_argument("--label-smoothing", type=float, default=0.05)
+    ap.add_argument("--freeze-mid-layers", type=int, default=16, help="Used when --lora-rank 0: freeze encoder layers [0:N) (0 = full-rank all 809M params)")
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--eval-snr-db", type=float, default=12.0)
     ap.add_argument("--max-train-per-lang", type=int, default=2400)
@@ -576,18 +672,29 @@ def main() -> int:
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
-    # Optional bottom-encoder freeze (keeps upper 16 encoder blocks + full decoder + embeddings trainable)
-    # Prevents Windows WDDM VRAM spilling on 8 GB GPUs while cutting step latency ~3-4x.
-    if args.freeze_mid_layers > 0:
-        model.model.encoder.conv1.requires_grad_(False)
-        model.model.encoder.conv2.requires_grad_(False)
-        model.model.encoder.embed_positions.requires_grad_(False)
-        n_enc = len(model.model.encoder.layers)
-        k_freeze = min(int(args.freeze_mid_layers), max(0, n_enc - 4))
-        for li in range(k_freeze):
-            for p in model.model.encoder.layers[li].parameters():
-                p.requires_grad = False
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    # Two 8 GB VRAM modes:
+    #   1) --lora-rank > 0: Full-32-layer encoder + decoder LoRA + unfrozen conv1/conv2 8 kHz frontend (~3.0 GB VRAM, merges 1:1)
+    #   2) --lora-rank == 0: Direct weight fine-tuning with optional bottom-encoder freeze
+    param_groups: List[Dict[str, Any]]
+    if args.lora_rank > 0:
+        lora_p, front_p = inject_lora_all_layers(model, r=args.lora_rank, alpha=args.lora_alpha, dropout=0.05)
+        trainable_params = lora_p + front_p
+        param_groups = [
+            {"params": lora_p, "lr": args.lr, "lr_mult": 1.0},
+            {"params": front_p, "lr": args.lr * 0.15, "lr_mult": 0.15},
+        ]
+    else:
+        if args.freeze_mid_layers > 0:
+            model.model.encoder.conv1.requires_grad_(False)
+            model.model.encoder.conv2.requires_grad_(False)
+            model.model.encoder.embed_positions.requires_grad_(False)
+            n_enc = len(model.model.encoder.layers)
+            k_freeze = min(int(args.freeze_mid_layers), max(0, n_enc - 4))
+            for li in range(k_freeze):
+                for p in model.model.encoder.layers[li].parameters():
+                    p.requires_grad = False
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        param_groups = [{"params": trainable_params, "lr": args.lr, "lr_mult": 1.0}]
     n_train_p = sum(p.numel() for p in trainable_params)
     n_total_p = sum(p.numel() for p in model.parameters())
     print(f"[train] Trainable params: {n_train_p/1e6:.1f}M / {n_total_p/1e6:.1f}M ({100.0*n_train_p/n_total_p:.1f}%)", flush=True)
@@ -602,8 +709,9 @@ def main() -> int:
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
 
+    # PureTorchAdamW8bit supports mixed FP32 LoRA + BF16 conv1/conv2 with stochastic rounding (zero BF16 underflow)
     opt = PureTorchAdamW8bit(
-        trainable_params,
+        param_groups,
         lr=args.lr,
         betas=(0.9, 0.999),
         weight_decay=0.01,
@@ -637,7 +745,12 @@ def main() -> int:
             labels = batch["labels"].to(device=device)
 
             out = model(input_features=mels, decoder_input_ids=dec_in, use_cache=False)
-            loss = F.cross_entropy(out.logits.float().reshape(-1, out.logits.size(-1)), labels.reshape(-1), ignore_index=-100)
+            loss = F.cross_entropy(
+                out.logits.float().reshape(-1, out.logits.size(-1)),
+                labels.reshape(-1),
+                ignore_index=-100,
+                label_smoothing=float(args.label_smoothing),
+            )
             (loss / float(args.grad_accum)).backward()
             running_loss += float(loss.detach())
             micro += 1
@@ -648,9 +761,9 @@ def main() -> int:
                     lr_now = args.lr * (step / float(warmup))
                 else:
                     prog = (step - warmup) / float(max(1, args.steps - warmup))
-                    lr_now = args.lr * (0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+                    lr_now = args.lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog)))
                 for pg in opt.param_groups:
-                    pg["lr"] = lr_now
+                    pg["lr"] = lr_now * float(pg.get("lr_mult", 1.0))
                 torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
                 opt.step()
                 opt.zero_grad(set_to_none=True)
@@ -667,6 +780,9 @@ def main() -> int:
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
+    if args.lora_rank > 0:
+        merge_lora_inplace(model)
+
     final_eval = evaluate_holdout(model, va_ds, tok, device=device, batch_size=4)
     delta_bps = round((final_eval["overall_wer"] - step0["overall_wer"]) * 10000.0, 1)
     print(f"[FINAL FINE-TUNED 8kHz PSTN] overall={final_eval['overall_wer_pct']} (delta={delta_bps:+.1f} bps) | by_lang={final_eval['by_lang']}", flush=True)
@@ -682,6 +798,8 @@ def main() -> int:
         "base_license": "MIT",
         "dataset": args.public_dataset if not args.train_manifest else str(args.train_manifest),
         "dataset_license": ds_lic,
+        "lora_rank": args.lora_rank,
+        "train_clips": len(tr_ds),
         "steps": args.steps,
         "effective_batch_size": args.batch_size * args.grad_accum,
         "lr": args.lr,

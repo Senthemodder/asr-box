@@ -21,7 +21,7 @@ def detect_speech_chunks(
     threshold: float = 0.38,
     min_speech_ms: int = 250,
     min_silence_ms: int = 900,
-    speech_pad_ms: int = 220,
+    speech_pad_ms: int = 300,
     max_chunk_s: float = 28.0,
 ) -> Tuple[List[SpeechChunk], float]:
     """Run bundled ONNX Silero VAD and return merged speech chunks + speech ratio in [0, 1].

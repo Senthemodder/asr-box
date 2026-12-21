@@ -117,7 +117,8 @@ async def transcribe_openai_compat(
                 normalize_uk_postcodes=lex.normalize_uk_postcodes,
             )
 
-    res = eng.transcribe(wav, language=language or None, lexicon=lex)
+    beam_size = max(1, int(os.environ.get("ASR_BOX_BEAM_SIZE", "1")))
+    res = eng.transcribe(wav, language=language or None, lexicon=lex, beam_size=beam_size)
     _STATS["requests"] += 1
     _STATS["audio_seconds"] += res.duration_s
     _STATS["compute_seconds"] += res.elapsed_s

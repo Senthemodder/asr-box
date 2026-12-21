@@ -26,6 +26,7 @@ def main() -> int:
     ap.add_argument("--language", default=None, help="ISO language code (e.g. en, vi)")
     ap.add_argument("--lexicon", default=None, help="Path to JSON domain lexicon (hotwords/replacements)")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--beam-size", type=int, default=1, help="Beam width for Whisper / custom-ct2 decoding (e.g. 5)")
     ap.add_argument("--pstn-8khz", action="store_true", help="Degrade input through 8 kHz G.711 mu-law PSTN codec")
     ap.add_argument("--json", action="store_true", help="Output structured JSON")
     args = ap.parse_args()
@@ -45,7 +46,7 @@ def main() -> int:
         wav, _ = load_audio_16k(p)
         if args.pstn_8khz:
             wav = simulate_pstn_8khz(wav, snr_db=14.0, add_silence_hold=True)
-        res = eng.transcribe(wav, language=args.language, lexicon=lex)
+        res = eng.transcribe(wav, language=args.language, lexicon=lex, beam_size=args.beam_size)
         rec = {
             "audio": str(p),
             "engine": res.engine,

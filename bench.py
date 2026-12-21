@@ -162,6 +162,7 @@ def main() -> int:
     ap.add_argument("--snr-db", type=float, default=14.0)
     ap.add_argument("--add-silence-clips", type=int, default=3, help="Append synthetic pure-silence/hold-tone clips to test hallucination resistance")
     ap.add_argument("--max-clips", type=int, default=0)
+    ap.add_argument("--beam-size", type=int, default=1, help="Beam width for Whisper / custom-ct2 decoding (5 = highest accuracy)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out-json", default="report.json")
     ap.add_argument("--out-html", default="report.html")
@@ -187,8 +188,8 @@ def main() -> int:
         if args.pstn_8khz:
             wav = simulate_pstn_8khz(wav, snr_db=args.snr_db, add_silence_hold=True, seed=100 + idx)
         lang = args.language or (it["language"] or None)
-        r_stock = stock_eng.transcribe(wav, language=lang)
-        r_box = box_eng.transcribe(wav, language=lang, lexicon=lexicon)
+        r_stock = stock_eng.transcribe(wav, language=lang, beam_size=args.beam_size)
+        r_box = box_eng.transcribe(wav, language=lang, lexicon=lexicon, beam_size=args.beam_size)
 
         tot_audio += r_box.duration_s
         tot_stock_s += r_stock.elapsed_s

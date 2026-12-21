@@ -24,6 +24,7 @@ BANNED_LICENSE_RE = re.compile(
 MODEL_LICENSES = [
     {"model": "nvidia/parakeet-tdt-0.6b-v3", "license": "CC-BY-4.0", "commercial_ok": True},
     {"model": "openai/whisper-large-v3-turbo", "license": "MIT", "commercial_ok": True},
+    {"model": "erax-ai/EraX-WoW-Turbo-V1.1", "license": "MIT", "commercial_ok": True},
     {"model": "snakers4/silero-vad", "license": "MIT", "commercial_ok": True},
     {"model": "facebook/w2v-bert-2.0", "license": "MIT", "commercial_ok": True},
 ]

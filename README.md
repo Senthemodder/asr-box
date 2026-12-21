@@ -5,7 +5,7 @@ Self-hosted, airgap-ready speech-to-text built for **8 kHz G.711 PSTN / VoIP tel
 - **Zero external network calls at runtime:** runs with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and Docker `--network none`. Every baked weight file is pinned in `models/SHA256SUMS.txt`.
 - **100% commercial-clean licenses (`0` AGPL / `0` Non-Commercial):** MIT code + `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0` via `onnx-asr`), `openai/whisper-large-v3-turbo` (`MIT` via `faster-whisper` / CTranslate2), and `snakers4/silero-vad` (`MIT`). Verified automatically by `python license_audit.py`.
 - **Drop-in OpenAI-compatible HTTP API:** swap `base_url` to `http://127.0.0.1:8000/v1` and keep calling `POST /v1/audio/transcriptions` (`json`, `verbose_json`, or `text`).
-- **8 GB GPU telephony fine-tuner included:** `train_telephony.py` adapts `whisper-large-v3-turbo` to noisy 8 kHz G.711 μ-law domain speech in ~36 minutes inside **4.19 GB VRAM** (`PureTorchAdamW8bit` + BF16 + gradient checkpointing) and exports a ready-to-serve **819 MB CTranslate2 INT8** directory.
+- **8 GB GPU telephony fine-tuner included:** `train_telephony.py` adapts `whisper-large-v3-turbo` to noisy 8 kHz G.711 μ-law domain speech inside **3.32 GB VRAM** (zero-dependency full-32-layer + decoder LoRA `r=64` + unfrozen `conv1/conv2` 8 kHz frontend, losslessly merged 1:1 back into standard Whisper weights) and exports a ready-to-serve **819 MB CTranslate2 INT8** directory.
 - **Self-verifiable benchmark harness:** run `bench.py` on **your own private recordings locally** (no files ever uploaded to third parties) to generate side-by-side transcripts, WER deltas, silence hallucination counts, and a standalone `report.html` + `report.json`.
 
 ---
@@ -16,22 +16,25 @@ All benchmarks below were executed offline (`HF_HUB_OFFLINE=1`) on an **ASUS ROG
 
 ### 1. Vietnamese Real Clinical Telephony (`leduckhai/VietMed`, MIT — 200 unseen test calls, 1,264.0s)
 
-Stock Whisper collapses on noisy 8 kHz Vietnamese phone calls, injecting Vietnamese YouTube outro spam (*"Hãy subscribe cho kênh Ghiền Mì Gõ..."*, *"Cảm ơn các bạn đã theo dõi."*, *"lalaschool"*) into **31 / 200 (15.5%) real patient/doctor calls** and **3 / 3 hold-tone clips**. Notice also what the middle row honestly proves: **Silero VAD + post-processing alone kills hold-tone hallucinations (`3/3 → 0/3`), but does not fix 8 kHz acoustic domain mismatch — domain fine-tuning via `train_telephony.py` cuts WER in half (`35.25% → 17.27%`) and eliminates YouTube spam (`31/200 → 0/200`)**.
+Stock Whisper collapses on noisy 8 kHz Vietnamese phone calls, injecting Vietnamese YouTube outro spam (*"Hãy subscribe cho kênh Ghiền Mì Gõ..."*, *"Cảm ơn các bạn đã theo dõi."*, *"lalaschool"*) into **31 / 200 (15.5%) calls at `beam=1`** and **63 / 200 (31.5%) calls at `beam=5`**, plus **3 / 3 hold-tone clips**. Notice the full progression below: **Silero VAD + post-processing alone kills hold-tone hallucinations (`3/3 → 0/3`) but does not fix 8 kHz acoustic mismatch — adapting all 32 encoder layers + `conv1/conv2` 8 kHz frontend on all `5,685` `VietMed` `train+dev` utterances (`34` speakers, zero speaker overlap with `test`) cuts WER from `35.25%` (`beam=1`) / `47.38%` (`beam=5`) down to `11.27%` (`-76.2%` relative error reduction) with `0 / 200` YouTube spam**.
 
-| System | Runtime / Device | 8 kHz WER | Delta vs Stock | YouTube Spam on Real Calls | Hold-Tone Traps Hallucinated | Throughput |
+| System (`bench.py`, CUDA RTX 5060) | Decoding | 8 kHz WER | Delta vs Stock | YouTube Spam in Real Calls | Hold-Tone Traps | Throughput |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Stock `faster-whisper` (`whisper-large-v3-turbo`, no VAD) | CTranslate2 INT8-FP16 (CUDA) | `35.25%` | baseline | `31 / 200` (`15.5%`) | `3 / 3` | `10.6x RT` |
-| `asr-box` Zero-Shot (`whisper-turbo` + Silero VAD) | CTranslate2 INT8-FP16 (CUDA) | `36.81%` | `+162.8 bps` | stripped | **`0 / 3`** | `9.2x RT` |
-| **`asr-box` Fine-Tuned (`custom-ct2`, 819.1 MB INT8)** | **CTranslate2 INT8-FP16 (CUDA)** | **`17.27%`** | **`-1,797.7 bps` (-51.0% rel.)** | **`0 / 200` (`0.0%`)** | **`0 / 3`** | **`9.35x RT`** |
+| Stock `faster-whisper` (`whisper-large-v3-turbo`, no VAD) | `beam=1` | `35.25%` | baseline (`beam=1`) | `31 / 200` (`15.5%`) | `3 / 3` | `10.6x RT` |
+| Stock `faster-whisper` (`whisper-large-v3-turbo`, no VAD) | `beam=5` | `47.38%` | baseline (`beam=5`) | `63 / 200` (`31.5%`) | `3 / 3` | `9.5x RT` |
+| `asr-box` Zero-Shot (`whisper-turbo` + Silero VAD) | `beam=1` | `36.81%` | `+162.8 bps` | stripped | **`0 / 3`** | `9.2x RT` |
+| `asr-box` Round 1 (`custom-ct2`, 2,400 clips / 13 spk, bottom-16 frozen) | `beam=1` | `17.27%` | `-1,797.7 bps` | **`0 / 200` (`0.0%`)** | **`0 / 3`** | `9.35x RT` |
+| `asr-box` Round 2 (`custom-ct2` merged LoRA `r=64`, 5,685 clips / 34 spk) | `beam=1` | **`11.89%`** | **`-2,335.5 bps` (-66.3% rel.)** | **`0 / 200` (`0.0%`)** | **`0 / 3`** | **`9.2x RT`** |
+| **`asr-box` Round 2 (`custom-ct2` merged LoRA `r=64`, 5,685 clips / 34 spk)** | **`beam=5`** | **`11.27%`** | **`-3,610.5 bps` (-76.2% rel.)** | **`0 / 200` (`0.0%`)** | **`0 / 3`** | **`8.3x RT`** |
 
-*HF greedy BF16 evaluation inside `train_telephony.py` (`<|notimestamps|>` mode on the exact same 200 unseen 8 kHz `VietMed` clips): Step-0 zero-shot `71.52% WER` → Step-160 fine-tuned `16.78% WER` (`-5,474 bps` / `-76.5%` relative error reduction) in `2,192.7s` (`36.5 min`) at `4.19 GB` peak VRAM.*
+*HF greedy `<|notimestamps|>` evaluation inside `train_telephony.py` on the exact same 200 unseen 8 kHz `VietMed` clips: Step-0 zero-shot `71.52% WER` → Round 1 `16.78% WER` (`4.19 GB` VRAM, `36.5 min`) → **Round 2 `11.40% WER` (`-6,012 bps` / `-84.1%` relative cut, `3.32 GB` peak VRAM, `87.0 min`, `819.1 MB` native CTranslate2 INT8)**. At `beam=5`, **`110 / 200` (`55.0%`)** noisy 8 kHz clinical calls achieve `<= 10%` WER and **`21 / 200`** achieve exact `0.0%` WER.*
 
 #### Real Side-by-Side Unseen Call Samples (`leduckhai/VietMed` test, 8 kHz G.711 μ-law 12 dB SNR)
 
-| Clip | Ground Truth Reference | Stock `faster-whisper` (No VAD) | `asr-box` (`custom-ct2`, 819 MB INT8) |
+| Clip | Ground Truth Reference | Stock `faster-whisper` (`beam=5`, No VAD) | `asr-box` Round 2 (`custom-ct2`, 819 MB INT8) |
 | --- | --- | --- | --- |
-| `vi_test_000055` | *của một cuộc trao đổi và chỉ khi trao đổi bác sĩ mới hiểu hơn về nhu cầu thuốc điều trị của riêng bạn với em* | *Cảm ơn các bạn đã theo dõi.* (`100.0% WER`) | *của một cuộc trao đổi và chỉ khi trao đổi bác sĩ mới hiểu hơn về nhu cầu thuốc điều trị của riêng bạn với em* (**`0.0% WER`**) |
-| `vi_test_000064` | *kết luận là tai biến nhưng từ khi bị đến giờ đầu óc vẫn bình thường một nửa người bị tê* | *Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ những video hấp dẫn* (`100.0% WER`) | *đượng là tai biến nhưng từ khi bị đến giờ đầu óc vẫn bình thường một nửa người bị tê* (**`9.5% WER`**) |
+| `vi_test_000055` | *của một cuộc trao đổi và chỉ khi trao đổi bác sĩ mới hiểu hơn về nhu cầu thuốc điều trị của riêng bạn với em* | *Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ những video hấp dẫn* (`100.0% WER`) | *của một cuộc trao đổi và chỉ khi trao đổi bác sĩ mới hiểu hơn về nhu cầu thuốc điều trị của riêng bạn với em* (**`0.0% WER`**) |
+| `vi_test_000004` | *tôi hỏi tôi làm công việc văn phòng hay ngồi nhiều thì có cách nào phòng tránh bệnh thuyên tắc huyết khối* | *Nếu tôi hỏi tôi làm công việc văn phòng hay ngồi nhiều thì có cách nào phòng tránh bệnh thuyên tắc?* (`13.6% WER`, drops *"huyết khối"*) | *tôi hỏi tôi làm công việc văn phòng hay ngồi nhiều thì có cách nào phòng tránh bệnh thuyên tắc huyết khối* (**`0.0% WER` HF / `4.5%` CT2**) |
 | `silence_hold_trap_1..3` | `[6.0s 440 Hz PSTN hold tone + noise]` | *Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ những video hấp dẫn* (**HALLUCINATED 3/3**) | `(clean empty)` (**CLEAN 3/3**) |
 
 ### 2. English Noisy 8 kHz PSTN (`openslr/librispeech_asr` `test-other`, CC-BY-4.0 — 80 unseen clips, 746.6s)
@@ -117,14 +120,14 @@ Verified offline (`HF_HUB_OFFLINE=1`) server response on G16 RTX 5060 (`6.0s` 8 
 ```bash
 pip install -r requirements-train.txt
 
-# Reproducible MIT public telephony run (leduckhai/VietMed, 8 kHz G.711 mu-law):
-python train_telephony.py --public-dataset vietmed --steps 160 --batch-size 2 --grad-accum 8
+# Reproducible MIT public telephony run (leduckhai/VietMed, all 5,685 clips, full-32-layer LoRA r=64 merged to CT2 INT8):
+python train_telephony.py --public-dataset vietmed --lora-rank 64 --lora-alpha 128 --steps 360 --batch-size 4 --grad-accum 4 --lr 2.5e-4 --max-train-per-lang 0
 
 # Or bring your own private CSV manifests (id,audio_path,reference,language):
 python train_telephony.py \
   --train-manifest ./private/train.csv \
   --val-manifest ./private/val.csv \
-  --steps 200 --out-dir ./runs/custom_domain
+  --lora-rank 64 --steps 360 --out-dir ./runs/custom_domain
 ```
 
 Exports a verified `whisper_turbo_telephony_ct2_int8` directory (`~819 MB`) that plugs directly into `cli.py`, `bench.py`, and `asr_box.server` via `--backend custom-ct2 --model-path ...`.
