@@ -195,6 +195,8 @@ def main() -> int:
     ap.add_argument("--left-context", type=int, default=64)
     ap.add_argument("--max-clips", type=int, default=200)
     ap.add_argument("--add-silence-clips", type=int, default=3)
+    ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--port", type=int, default=18095)
     ap.add_argument("--out-json", default="stream_report.json")
     args = ap.parse_args()
@@ -212,7 +214,8 @@ def main() -> int:
             "TRANSFORMERS_OFFLINE": "1",
             "ASR_BOX_STREAM_ONLY": "1",
             "ASR_BOX_STREAM_MODEL_PATH": str(args.model_path),
-            "ASR_BOX_DEVICE": "cuda",
+            "ASR_BOX_DEVICE": args.device,
+            "ASR_BOX_THREADS": str(args.threads),
         }
     )
     log_path = Path(args.out_json).with_suffix(".server.log")

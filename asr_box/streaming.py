@@ -1,14 +1,17 @@
 """Sub-25ms stateful chunk-streaming ASR engine (`ChunkFormer-RNNT`, CC-BY-4.0) with CUDA Graph acceleration."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from .audio import SAMPLE_RATE
+from .fbank_np import kaldi_fbank_np
 from .itn import apply_telephony_itn
 from .postproc import DomainLexicon, apply_domain_postproc
 from .vad import detect_speech_chunks
@@ -616,3 +619,311 @@ class ChunkFormerStreamSession:
             audio_s=round(self._total_samples / float(SAMPLE_RATE), 3),
             frames_processed=self._frames_done,
         )
+
+
+def _read_vocab_dict(vocab_path: Path) -> Dict[int, str]:
+    char_dict: Dict[int, str] = {}
+    with open(vocab_path, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\r\n").split()
+            if len(parts) >= 2:
+                char_dict[int(parts[1])] = parts[0]
+    return char_dict
+
+
+def _tokens_to_str(tokens: List[int], char_dict: Dict[int, str]) -> str:
+    return "".join(char_dict.get(int(t), "") for t in tokens).replace("\u2581", " ").strip()
+
+
+class ChunkFormerONNXStreamingEngine:
+    """Zero-PyTorch INT8 ONNX Runtime CPU streaming engine (~90 MB, runs on any x86/ARM CPU)."""
+
+    def __init__(self, model_path: str, cpu_threads: int = 4) -> None:
+        import onnxruntime as ort
+
+        self.model_path = str(model_path)
+        self.device = "cpu"
+        self.cpu_threads = max(1, int(cpu_threads))
+        mdir = Path(self.model_path)
+        meta = json.loads((mdir / "stream_onnx_meta.json").read_text(encoding="utf-8"))
+        self.meta = meta
+        self.char_dict = _read_vocab_dict(mdir / meta["vocab"])
+        self.num_mel_bins = int(meta.get("num_mel_bins", 80))
+        self.frame_length_ms = float(meta.get("frame_length_ms", 25.0))
+        self.frame_shift_ms = float(meta.get("frame_shift_ms", 10.0))
+        self.subsampling_factor = int(meta["subsampling_factor"])
+        self.embed_right_context = int(meta["embed_right_context"])
+        self.conv_lorder = int(meta["conv_lorder"])
+        self.num_blocks = int(meta["num_blocks"])
+        self.attention_heads = int(meta["attention_heads"])
+        self.output_size = int(meta["output_size"])
+        self.left_context_size = int(meta["left_context_size"])
+        self.blank_id = int(meta.get("blank_id", 0))
+        self.pred_layers = int(meta["predictor_layers"])
+        self.pred_hidden = int(meta["predictor_hidden"])
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = self.cpu_threads
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if self.cpu_threads <= 2:
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+
+        self.encoders: Dict[int, Tuple[Any, int]] = {}
+        for k, info in meta["encoders"].items():
+            c_sz = int(k)
+            sess = ort.InferenceSession(str(mdir / info["file"]), sess_options=so, providers=["CPUExecutionProvider"])
+            self.encoders[c_sz] = (sess, int(info["chunk_fbank_size"]))
+
+        so_small = ort.SessionOptions()
+        so_small.intra_op_num_threads = 1
+        so_small.inter_op_num_threads = 1
+        so_small.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        so_small.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.pred_sess = ort.InferenceSession(str(mdir / meta["predictor"]), sess_options=so_small, providers=["CPUExecutionProvider"])
+        self.joint_sess = ort.InferenceSession(str(mdir / meta["joint"]), sess_options=so_small, providers=["CPUExecutionProvider"])
+
+        # Pre-warm ONNX Runtime threadpool & Silero VAD once at startup
+        default_c = 4 if 4 in self.encoders else sorted(self.encoders.keys())[0]
+        sess = self.create_session(chunk_size=default_c, left_context_size=self.left_context_size, right_context_size=0)
+        sess.push_audio(np.zeros(int(0.64 * SAMPLE_RATE), dtype=np.float32))
+        sess.finalize(run_vad_guard=True)
+
+    def create_session(
+        self,
+        chunk_size: int = 4,
+        left_context_size: int = 64,
+        right_context_size: int = 0,
+        lexicon: Optional[DomainLexicon] = None,
+        apply_itn: bool = False,
+    ) -> "ChunkFormerONNXStreamSession":
+        return ChunkFormerONNXStreamSession(
+            engine=self,
+            chunk_size=chunk_size,
+            lexicon=lexicon,
+            apply_itn=apply_itn,
+        )
+
+
+class ChunkFormerONNXStreamSession:
+    """Zero-PyTorch stateful causal CPU streaming session using INT8 ONNX Runtime + pure-NumPy Kaldi fbank."""
+
+    def __init__(
+        self,
+        engine: ChunkFormerONNXStreamingEngine,
+        chunk_size: int = 4,
+        lexicon: Optional[DomainLexicon] = None,
+        apply_itn: bool = False,
+    ) -> None:
+        self.eng = engine
+        if chunk_size not in engine.encoders:
+            chunk_size = sorted(engine.encoders.keys())[0]
+        self.chunk_size = int(chunk_size)
+        self._enc_sess, self.chunk_fbank_size = engine.encoders[self.chunk_size]
+        self.lexicon = lexicon
+        self.apply_itn = bool(apply_itn)
+        self.step_fbank_frames = self.chunk_size * engine.subsampling_factor
+        self.embed_context = engine.embed_right_context + 1
+        self.frame_shift_samp = int(round(engine.frame_shift_ms * SAMPLE_RATE / 1000.0))
+        self.frame_len_samp = int(round(engine.frame_length_ms * SAMPLE_RATE / 1000.0))
+        self.reset()
+
+    def reset(self) -> None:
+        e = self.eng
+        self.att_cache = np.zeros(
+            (e.num_blocks, e.left_context_size, e.attention_heads, e.output_size * 2 // e.attention_heads),
+            dtype=np.float32,
+        )
+        self.cnn_cache = np.zeros((e.num_blocks, e.output_size, e.conv_lorder), dtype=np.float32)
+        self.offset_int: int = 0
+        self.cache_m = np.zeros((e.pred_layers, 1, e.pred_hidden), dtype=np.float32)
+        self.cache_c = np.zeros((e.pred_layers, 1, e.pred_hidden), dtype=np.float32)
+        self.pred_input = np.array([[e.blank_id]], dtype=np.int64)
+        self._pred_out: Optional[np.ndarray] = None
+        self._pred_next_m: Optional[np.ndarray] = None
+        self._pred_next_c: Optional[np.ndarray] = None
+        self._prev_out_nblk: bool = True
+
+        self._pcm_buf = np.empty(0, dtype=np.float32)
+        self._vad_buf = np.empty(0, dtype=np.float32)
+        self._speech_confirmed: bool = False
+        self._fbank_buf: Optional[np.ndarray] = None
+        self._tokens: List[int] = []
+        self._last_text: str = ""
+        self._total_samples: int = 0
+        self._frames_done: int = 0
+
+    def _update_incremental_vad(self, wav_16k: np.ndarray) -> None:
+        if self._speech_confirmed or wav_16k.size == 0:
+            return
+        self._vad_buf = np.concatenate([self._vad_buf, wav_16k])
+        if self._vad_buf.size >= int(0.64 * SAMPLE_RATE):
+            if ChunkFormerStreamSession._narrowband_tonality(self._vad_buf) < 0.72:
+                chunks, _ = detect_speech_chunks(self._vad_buf, threshold=0.40, min_speech_ms=200)
+                if chunks:
+                    self._speech_confirmed = True
+                    self._vad_buf = np.empty(0, dtype=np.float32)
+                    return
+            if self._vad_buf.size > int(1.28 * SAMPLE_RATE):
+                self._vad_buf = self._vad_buf[-int(0.64 * SAMPLE_RATE) :]
+
+    def _extract_fbank_incremental(self, wav_16k: np.ndarray) -> Optional[np.ndarray]:
+        if wav_16k.size > 0:
+            self._total_samples += int(wav_16k.size)
+            self._pcm_buf = np.concatenate([self._pcm_buf, wav_16k])
+        if self._pcm_buf.size < self.frame_len_samp:
+            return None
+        n_frames = 1 + (self._pcm_buf.size - self.frame_len_samp) // self.frame_shift_samp
+        if n_frames <= 0:
+            return None
+        need_samp = self.frame_len_samp + (n_frames - 1) * self.frame_shift_samp
+        seg = self._pcm_buf[:need_samp]
+        self._pcm_buf = self._pcm_buf[n_frames * self.frame_shift_samp :]
+        return kaldi_fbank_np(
+            seg * 32768.0,
+            num_mel_bins=self.eng.num_mel_bins,
+            frame_length_ms=self.eng.frame_length_ms,
+            frame_shift_ms=self.eng.frame_shift_ms,
+            sample_frequency=float(SAMPLE_RATE),
+        )
+
+    def _decode_encoder_frames(self, enc_out: np.ndarray, max_symbols_per_step: int = 6) -> None:
+        n_t = int(enc_out.shape[1])
+        for t in range(n_t):
+            enc_t = np.ascontiguousarray(enc_out[:, t : t + 1, :], dtype=np.float32)
+            for _ in range(max_symbols_per_step):
+                if self._prev_out_nblk or self._pred_out is None:
+                    self._pred_out, self._pred_next_m, self._pred_next_c = self.eng.pred_sess.run(
+                        None,
+                        {"tok_id": self.pred_input, "cache_m": self.cache_m, "cache_c": self.cache_c},
+                    )
+                logits = self.eng.joint_sess.run(None, {"enc_t": enc_t, "pred_out": self._pred_out})[0]
+                tok = int(np.argmax(logits))
+                if tok == self.eng.blank_id:
+                    self._prev_out_nblk = False
+                    break
+                self._tokens.append(tok)
+                self.pred_input = np.array([[tok]], dtype=np.int64)
+                self.cache_m, self.cache_c = self._pred_next_m, self._pred_next_c
+                self._prev_out_nblk = True
+
+    def _step_chunk(self, x_chunk: np.ndarray, keep_out_frames: int) -> None:
+        x_in = np.ascontiguousarray(x_chunk[None, :, :], dtype=np.float32)
+        off_in = np.array([self.offset_int], dtype=np.int64)
+        enc_out, att_c, cnn_c = self._enc_sess.run(
+            None,
+            {"x": x_in, "att_cache": self.att_cache, "cnn_cache": self.cnn_cache, "offset": off_in},
+        )
+        self.att_cache = att_c
+        self.cnn_cache = cnn_c
+        enc_out = enc_out.reshape(1, -1, enc_out.shape[-1])
+        if keep_out_frames > 0 and enc_out.shape[1] > keep_out_frames:
+            enc_out = enc_out[:, :keep_out_frames]
+        n_out = int(enc_out.shape[1])
+        self.offset_int += n_out
+        self._frames_done += n_out
+        self._decode_encoder_frames(enc_out)
+
+    def _render_text(self) -> str:
+        if not self._tokens:
+            return ""
+        raw = _tokens_to_str(self._tokens, self.eng.char_dict)
+        txt = apply_domain_postproc(raw, lexicon=self.lexicon, speech_ratio=1.0)
+        return apply_telephony_itn(txt) if (self.apply_itn and txt) else txt
+
+    def push_audio(self, wav_16k: np.ndarray) -> Optional[StreamEvent]:
+        t0 = time.perf_counter()
+        arr = np.asarray(wav_16k, dtype=np.float32).reshape(-1)
+        self._update_incremental_vad(arr)
+        fb = self._extract_fbank_incremental(arr)
+        if fb is not None and fb.shape[0] > 0:
+            self._fbank_buf = fb if self._fbank_buf is None else np.concatenate([self._fbank_buf, fb], axis=0)
+
+        need = max(self.chunk_fbank_size, self.step_fbank_frames)
+        if self._fbank_buf is None or int(self._fbank_buf.shape[0]) < need:
+            return None
+
+        ran = False
+        while self._fbank_buf is not None and int(self._fbank_buf.shape[0]) >= need:
+            x_chunk = self._fbank_buf[: self.chunk_fbank_size]
+            self._fbank_buf = self._fbank_buf[self.step_fbank_frames :]
+            self._step_chunk(x_chunk, keep_out_frames=self.chunk_size)
+            ran = True
+
+        if not ran:
+            return None
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        txt = self._render_text() if self._speech_confirmed else ""
+        delta = txt[len(self._last_text) :].strip() if txt.startswith(self._last_text) else txt
+        self._last_text = txt
+        return StreamEvent(
+            kind="partial",
+            text=txt,
+            delta=delta,
+            latency_ms=round(dt_ms, 2),
+            audio_s=round(self._total_samples / float(SAMPLE_RATE), 3),
+            frames_processed=self._frames_done,
+        )
+
+    def finalize(self, run_vad_guard: bool = True) -> StreamEvent:
+        t0 = time.perf_counter()
+        if run_vad_guard and not self._speech_confirmed:
+            if self._vad_buf.size >= int(0.16 * SAMPLE_RATE) and ChunkFormerStreamSession._narrowband_tonality(self._vad_buf) < 0.72:
+                chunks, _ = detect_speech_chunks(self._vad_buf, threshold=0.40, min_speech_ms=140)
+                if chunks:
+                    self._speech_confirmed = True
+            if not self._speech_confirmed:
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                return StreamEvent(
+                    kind="final",
+                    text="",
+                    delta="",
+                    latency_ms=round(dt_ms, 2),
+                    audio_s=round(self._total_samples / float(SAMPLE_RATE), 3),
+                    frames_processed=self._frames_done,
+                )
+
+        if self._pcm_buf.size > 0:
+            pad_n = max(0, self.frame_len_samp - self._pcm_buf.size) + 2 * self.frame_shift_samp
+            fb = self._extract_fbank_incremental(np.zeros(pad_n, dtype=np.float32))
+            if fb is not None and fb.shape[0] > 0:
+                self._fbank_buf = fb if self._fbank_buf is None else np.concatenate([self._fbank_buf, fb], axis=0)
+
+        if self._fbank_buf is not None and int(self._fbank_buf.shape[0]) > 0:
+            need = max(self.chunk_fbank_size, self.step_fbank_frames)
+            while self._fbank_buf is not None and int(self._fbank_buf.shape[0]) >= need:
+                x_chunk = self._fbank_buf[: self.chunk_fbank_size]
+                self._fbank_buf = self._fbank_buf[self.step_fbank_frames :]
+                self._step_chunk(x_chunk, keep_out_frames=self.chunk_size)
+
+            if self._fbank_buf is not None and int(self._fbank_buf.shape[0]) > 0:
+                cur_n = int(self._fbank_buf.shape[0])
+                keep_frames = max(1, min(self.chunk_size, 1 + max(0, cur_n - self.embed_context) // self.eng.subsampling_factor))
+                if cur_n < self.chunk_fbank_size:
+                    pad_fb = np.zeros((self.chunk_fbank_size - cur_n, self.eng.num_mel_bins), dtype=np.float32)
+                    x_tail = np.concatenate([self._fbank_buf, pad_fb], axis=0)
+                else:
+                    x_tail = self._fbank_buf[: self.chunk_fbank_size]
+                self._fbank_buf = None
+                self._step_chunk(x_tail, keep_out_frames=keep_frames)
+
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        txt = self._render_text()
+        delta = txt[len(self._last_text) :].strip() if txt.startswith(self._last_text) else txt
+        self._last_text = txt
+        return StreamEvent(
+            kind="final",
+            text=txt,
+            delta=delta,
+            latency_ms=round(dt_ms, 2),
+            audio_s=round(self._total_samples / float(SAMPLE_RATE), 3),
+            frames_processed=self._frames_done,
+        )
+
+
+def load_streaming_engine(model_path: str, device: str = "auto", cpu_threads: int = 4) -> Any:
+    """Auto-select zero-PyTorch INT8 ONNX CPU engine or GPU CUDA-Graph PyTorch engine."""
+    mdir = Path(model_path)
+    if (mdir / "stream_onnx_meta.json").is_file():
+        return ChunkFormerONNXStreamingEngine(model_path=str(mdir), cpu_threads=cpu_threads)
+    return ChunkFormerStreamingEngine(model_path=str(mdir), device=device, use_bf16=True)

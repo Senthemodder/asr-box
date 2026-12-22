@@ -21,7 +21,7 @@ COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY asr_box /app/asr_box
-COPY cli.py bench.py license_audit.py setup_offline.py LICENSE THIRD_PARTY_LICENSES.md /app/
+COPY cli.py bench.py bench_stream.py bench_concurrency.py license_audit.py setup_offline.py LICENSE THIRD_PARTY_LICENSES.md /app/
 COPY examples /app/examples
 
 # Bake CC-BY-4.0 Parakeet INT8 weights inside the image during build, then enforce offline runtime!

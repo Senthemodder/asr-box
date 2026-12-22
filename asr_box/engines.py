@@ -133,6 +133,14 @@ class ASREngine:
                 kwargs["path"] = str(self.model_path)
             self._model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", **kwargs)
 
+        elif self.backend == "chunkformer-onnx":
+            from .streaming import ChunkFormerONNXStreamingEngine
+
+            if not self.model_path or not Path(self.model_path).exists():
+                raise ValueError("backend='chunkformer-onnx' requires --model-path / ASR_BOX_MODEL_PATH pointing to an exported INT8 ONNX directory")
+            self.device = "cpu"
+            self._model = ChunkFormerONNXStreamingEngine(model_path=str(self.model_path), cpu_threads=self.cpu_threads)
+
         elif self.backend in ("whisper-turbo", "stock-whisper", "custom-ct2"):
             from faster_whisper import WhisperModel
 
@@ -150,7 +158,7 @@ class ASREngine:
                 local_files_only=local_only,
             )
         else:
-            raise ValueError(f"Unsupported backend={self.backend!r}. Use: parakeet | whisper-turbo | stock-whisper | custom-ct2")
+            raise ValueError(f"Unsupported backend={self.backend!r}. Use: parakeet | chunkformer-onnx | whisper-turbo | stock-whisper | custom-ct2")
 
     def transcribe(
         self,
@@ -219,6 +227,20 @@ class ASREngine:
                     txt = apply_telephony_itn(txt)
                 if txt:
                     segs.append(Segment(round(ch.start_s, 2), round(ch.end_s, 2), txt, speaker=speaker_label))
+        elif self.backend == "chunkformer-onnx":
+            if det_lang == "auto":
+                det_lang = "vi"
+            c_sz = 8 if 8 in self._model.encoders else sorted(self._model.encoders.keys())[0]
+            step_samp = c_sz * self._model.subsampling_factor * 160
+            for ch in chunks:
+                sess = self._model.create_session(
+                    chunk_size=c_sz, lexicon=lexicon, apply_itn=apply_itn
+                )
+                for pos in range(0, len(ch.audio), step_samp):
+                    sess.push_audio(ch.audio[pos : pos + step_samp])
+                fin = sess.finalize(run_vad_guard=False)
+                if fin.text:
+                    segs.append(Segment(round(ch.start_s, 2), round(ch.end_s, 2), fin.text, speaker=speaker_label))
         else:
             prompt = lexicon.as_initial_prompt() if lexicon else None
             hotwords_str = " ".join(lexicon.hotwords[:50]) if (lexicon and lexicon.hotwords) else None

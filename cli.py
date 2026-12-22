@@ -20,7 +20,7 @@ def main() -> int:
 
     ap = argparse.ArgumentParser(description="asr-box offline telephony ASR CLI")
     ap.add_argument("audio", nargs="+", help="Input audio file(s) (.wav, .mp3, .flac, .ogg)")
-    ap.add_argument("--backend", default="parakeet", choices=["parakeet", "whisper-turbo", "custom-ct2", "stock-whisper"])
+    ap.add_argument("--backend", default="parakeet", choices=["parakeet", "chunkformer-onnx", "whisper-turbo", "custom-ct2", "stock-whisper"])
     ap.add_argument("--model-path", default=None, help="Local ONNX or CTranslate2 model directory")
     ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     ap.add_argument("--language", default=None, help="ISO language code (e.g. en, vi)")

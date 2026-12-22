@@ -62,11 +62,12 @@ def _get_stream_engine() -> Any:
             if _STREAM_ENGINE is None:
                 stream_path = os.environ.get("ASR_BOX_STREAM_MODEL_PATH") or ""
                 if not stream_path:
-                    raise RuntimeError("Set ASR_BOX_STREAM_MODEL_PATH to a ChunkFormer-RNNT directory for WS /v1/audio/stream")
-                from .streaming import ChunkFormerStreamingEngine
+                    raise RuntimeError("Set ASR_BOX_STREAM_MODEL_PATH to a ChunkFormer-RNNT (PyTorch or INT8 ONNX) directory for WS /v1/audio/stream")
+                from .streaming import load_streaming_engine
 
                 dev = os.environ.get("ASR_BOX_STREAM_DEVICE", os.environ.get("ASR_BOX_DEVICE", "auto"))
-                _STREAM_ENGINE = ChunkFormerStreamingEngine(model_path=stream_path, device=dev, use_bf16=True)
+                threads = int(os.environ.get("ASR_BOX_THREADS", "4"))
+                _STREAM_ENGINE = load_streaming_engine(model_path=stream_path, device=dev, cpu_threads=threads)
     return _STREAM_ENGINE
 
 

@@ -2,9 +2,9 @@
 
 Self-hosted, airgap-ready **two-tier** speech-to-text built for **8 kHz G.711 PSTN / VoIP telephony** and sensitive clinical, financial, or call-center audio that **cannot leave your VPC**:
 
-1. **Tier 1 — Live Streaming Voicebot / Agent-Assist (`WS /v1/audio/stream`, `35–59 ms` EOS over TCP):** True stateful causal chunk-streaming `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`, `113M` params, `472 MB`) with **static-shape CUDA Graph encoder replay (`2.09 ms` per chunk — `44.5x` faster than eager)**, carrying Conformer `att_cache`/`cnn_cache` + RNN-T LSTM predictor state across live binary `pcm16_16k`, `pcm16_8k`, and native Asterisk/Twilio ITU-T G.711 `ulaw_8k` RTP frames + incremental narrowband hold-tone & Silero VAD guard + optional `< 0.3 ms` **Vietnamese Telephony ITN** (`?itn=true`). Sustains **20 simultaneous live `ulaw_8k` calls at `48.3 ms` p50 / `114.3 ms` p95 / `127.0 ms` p99 EOS** inside `1,919 MB` VRAM on one single 8 GB GPU worker.
-2. **Tier 2 — Post-Call / Clinical QA & Stereo SIP Diarization (`POST /v1/audio/transcriptions`, `6.11%` 8 kHz WER):** Drop-in OpenAI-compatible HTTP API backed by `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`) / `openai/whisper-large-v3-turbo` (`MIT`) or CPU-only `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0` INT8 ONNX), with native **2-channel Stereo SIP Agent/Caller diarization** (`diarize=true`, Channel 0 = `agent`, Channel 1 = `caller`, plus mono turn-attribution fallback) and **Telephony ITN** (`itn=true`). Both tiers run **simultaneously in one server process on a single 8 GB GPU**.
-3. **Airgapped Live Browser Demo Console (`GET /demo`, `0` external CDN requests):** Open `http://127.0.0.1:8000/demo` for live microphone / local `.wav` WebSocket streaming (`ulaw_8k` / `pcm16_16k`, ITN toggle, live `ms` telemetry) and drag-and-drop Stereo SIP transcription with DevTools proving **zero external egress**.
+1. **Tier 1 — Live Streaming Voicebot / Agent-Assist (`WS /v1/audio/stream`, `35–59 ms` GPU / `53–68 ms` PURE CPU):** True stateful causal chunk-streaming `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`, `113M` params) running EITHER on **GPU (`2.09 ms` static CUDA Graph encoder replay, `35.3 ms` EOS TCP, `20` simultaneous calls at `127 ms` p99)** OR on **PURE CPU with ZERO GPU and ZERO PyTorch (`121 MB` INT8 ONNX via `export_streaming_onnx.py` + pure-NumPy Kaldi fbank — `53.0 ms` p50 / `81.4 ms` p95 EOS TCP, `16.4x` real-time, and `32` simultaneous live `ulaw_8k` phone calls at `66.8 ms` p50 / `167.0 ms` p99 EOS on a 4-core Intel Tiger Lake AVX-512 VNNI laptop CPU!)**. Supports raw `pcm16_16k`, `pcm16_8k`, and native Asterisk/Twilio ITU-T G.711 `ulaw_8k` RTP frames + incremental narrowband hold-tone & Silero VAD guard + `< 0.3 ms` **Vietnamese Telephony ITN** (`?itn=true`).
+2. **Tier 2 — Post-Call / Clinical QA & Stereo SIP Diarization (`POST /v1/audio/transcriptions`, `6.11%` GPU / `13.20%` CPU):** Drop-in OpenAI-compatible HTTP API supporting GPU `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`, `6.11%` 8 kHz WER, `9.0x RT`), **zero-PyTorch CPU-only `chunkformer-onnx`** (`13.20%` 8 kHz VN WER, `10.9x–16.4x RT` on 4 CPU cores), and CPU-only `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0`, `5.4x RT` EN/EU), with native **2-channel Stereo SIP Agent/Caller diarization** (`diarize=true`, Channel 0 = `agent`, Channel 1 = `caller`, plus mono turn-attribution fallback) and **Telephony ITN** (`itn=true`).
+3. **Airgapped Live Browser Demo Console (`GET /demo`, `0` external CDN requests):** Open `http://127.0.0.1:8000/demo` — even directly on a **4-core laptop with zero GPU and zero internet** — for live microphone / local `.wav` WebSocket streaming (`ulaw_8k` / `pcm16_16k`, ITN toggle, live `ms` telemetry) and drag-and-drop Stereo SIP transcription with DevTools proving **zero external egress**.
 
 - **Zero external network calls at runtime:** runs with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and Docker `--network none`. Every baked weight file is pinned in `models/SHA256SUMS.txt`.
 - **100% commercial-clean licenses (`0` AGPL / `0` Non-Commercial):** MIT code + `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`), `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`), `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0`), `openai/whisper-large-v3-turbo` (`MIT`), and `snakers4/silero-vad` (`MIT`). Verified automatically by `python license_audit.py` (`238` packages scanned, `0` violations).
@@ -31,25 +31,31 @@ Measured end-to-end over **real localhost TCP WebSockets** (`bench_stream.py`, `
 | **`asr-box` Causal R1 (`train_streaming.py`, 5,685 VietMed calls)** | **`ulaw_8k` (G.711 RTP) / `320ms` (`c=4`)** | **`15.90%`** (`-2,481 bps`) | **`21.3 / 43.0 ms`** | **`35.3 / 59.5 ms`** | **`0 / 3`** |
 | **`asr-box` Causal R1 (`train_streaming.py`, 5,685 VietMed calls)** | **`pcm16_16k` / `640ms` (`c=8`)** | **`12.81%`** (`-1,209 bps`) | **`32.5 / 62.6 ms`** | **`55.2 / 83.4 ms`** | **`0 / 3`** |
 | **`asr-box` Causal R1 (`train_streaming.py`, 5,685 VietMed calls)** | **`ulaw_8k` (G.711 RTP) / `640ms` (`c=8`)** | **`13.03%`** | **`37.7 / 71.5 ms`** | **`58.7 / 92.4 ms`** | **`0 / 3`** |
+| **`asr-box` Causal R1 INT8 ONNX (PURE CPU, 4-core laptop, 0 GPU, 0 PyTorch)** | **`ulaw_8k` (G.711 RTP) / `320ms` (`c=4`)** | **`16.16%`** (`+0.26 pp` vs GPU) | **`29.3 / 43.9 ms`** (`10.9x RT`) | **`53.0 / 81.4 ms`** | **`0 / 3`** |
+| **`asr-box` Causal R1 INT8 ONNX (PURE CPU, 4-core laptop, 0 GPU, 0 PyTorch)** | **`ulaw_8k` (G.711 RTP) / `640ms` (`c=8`)** | **`13.20%`** (`+0.17 pp` vs GPU) | **`39.0 / 58.1 ms`** (`16.4x RT`) | **`67.8 / 89.0 ms`** | **`0 / 3`** |
 
-*Real live `ulaw_8k` WebSocket sample (`vi_test_utt_id_test_000001`, `37.3 ms` EOS TCP, `0.0%` WER verbatim):*
+*Real live `ulaw_8k` WebSocket sample (`vi_test_utt_id_test_000001`, `37.3 ms` GPU / `53.0 ms` CPU EOS TCP, `0.0%` WER verbatim on both GPU BF16 and 4-core CPU INT8 ONNX):*
 > REF: *tiêu hóa cũng là một trong những trường hợp lưu ý để nhận biết nguy cơ sớm tránh biến chứng nguy hiểm*
 > HYP: *tiêu hóa cũng là một trong những trường hợp lưu ý để nhận biết nguy cơ sớm tránh biến chứng nguy hiểm*
 
-*Honest latency breakdown: `35.2–58.7 ms` is compute + TCP EOS latency once End-of-Speech fires; interim partials stream every `320 ms` (`c=4`) or `640 ms` (`c=8`) with `0 ms` right-context lookahead. In a full voicebot, perceived turn turnaround is `VAD silence hang-time + 35 ms ASR EOS`.*
+*Honest latency & hardware note: `35.2–67.8 ms` is compute + TCP EOS latency once End-of-Speech fires; interim partials stream every `320 ms` (`c=4`) or `640 ms` (`c=8`) with `0 ms` right-context lookahead. INT8 ONNX (`121 MB` single-profile, `0.99927` FP32-vs-INT8 cosine parity, pure-NumPy Kaldi fbank `mean_diff = 3e-6` vs `torchaudio`) requires **zero PyTorch, zero CUDA, and zero GPU** — verified with `41` lightweight runtime packages (`0` AGPL/NC). By contrast, `809M` Whisper-v3-turbo (`EraX R3` CT2 INT8) pads every clip to `30s` and measures **`0.30x RT` on 8 CPU threads (`6.77%` WER)** — `54x` slower on CPU — so CPU-only deployments should use `chunkformer-onnx` (`10.9x–16.4x RT` on 4 cores) for both live streaming and Stereo SIP POST transcription, reserving `EraX R3` for GPU post-call QA or overnight CPU batch.*
 
-### 2. Multi-Call Live WebSocket Concurrency Stress Test (`bench_concurrency.py`, 1 Single 8 GB GPU Worker)
+### 2. Multi-Call Live WebSocket Concurrency Stress Test (`bench_concurrency.py` — GPU vs Zero-GPU CPU)
 
-Simultaneous real-time paced (`320 ms` frame interval) `ulaw_8k` G.711 RTP WebSocket streams against one single offline `uvicorn` worker on RTX 5060 (`HF_HUB_OFFLINE=1`, `asyncio.to_thread` + CPU `kaldi.fbank` + `2.09 ms` CUDA Graph lock):
+Simultaneous real-time paced (`320 ms` frame interval) `ulaw_8k` G.711 RTP WebSocket streams against ONE single offline `uvicorn` worker (`HF_HUB_OFFLINE=1`):
 
-| Simultaneous Live Calls (`ulaw_8k`, `320ms`) | Completed / Errors | **EOS `p50 / p95 / p99` TCP** | Peak VRAM | Peak GPU Util |
+| Hardware / Runtime (1 Worker Process) | Simultaneous Live Calls (`ulaw_8k`, `320ms`) | Completed / Errors | **EOS `p50 / p95 / p99` TCP** | Peak VRAM / GPU |
 | --- | ---: | ---: | ---: | ---: |
-| `10` concurrent live calls | **`10 / 10` (`0` err)** | **`61.7 / 117.6 / 140.7 ms`** | `1,673 MB` | `23%` |
-| **`20` concurrent live calls** | **`20 / 20` (`0` err)** | **`48.3 / 114.3 / 127.0 ms`** | **`1,919 MB`** | **`34%`** |
-| `30` concurrent live calls | **`30 / 30` (`0` err)** | `86.2 / 359.4 / 523.6 ms` | `2,062 MB` | `33%` |
-| `40` concurrent live calls | **`40 / 40` (`0` err)** | `428.1 / 997.9 / 1,031.5 ms` | `2,066 MB` | `29%` |
+| **4-core Intel Tiger Lake CPU (Dell Latitude 7320, AVX-512 VNNI, 0 GPU, 0 PyTorch)** | **`8` concurrent calls** (`--threads 2`) | **`8 / 8` (`0` err)** | **`46.4 / 57.4 / 58.4 ms`** | **`0 MB` / `0%`** |
+| **4-core Intel Tiger Lake CPU (Dell Latitude 7320, AVX-512 VNNI, 0 GPU, 0 PyTorch)** | **`16` concurrent calls** (`--threads 2`) | **`16 / 16` (`0` err)** | **`51.8 / 67.0 / 70.0 ms`** | **`0 MB` / `0%`** |
+| **4-core Intel Tiger Lake CPU (Dell Latitude 7320, AVX-512 VNNI, 0 GPU, 0 PyTorch)** | **`32` concurrent calls** (`--threads 2`) | **`32 / 32` (`0` err)** | **`66.8 / 157.3 / 167.0 ms`** | **`0 MB` / `0%`** |
+| 16-core Intel `i7-14650HX` CPU (AVX2-only, no AVX-512, 0 GPU) | `8` concurrent calls (`--threads 1`, no-spin) | `8 / 8` (`0` err) | `101.0 / 138.5 / 145.9 ms` | `0 MB` / `0%` |
+| 16-core Intel `i7-14650HX` CPU (AVX2-only, no AVX-512, 0 GPU) | `16` concurrent calls (`--threads 1`, no-spin) | `16 / 16` (`0` err) | `145.2 / 268.8 / 272.6 ms` | `0 MB` / `0%` |
+| NVIDIA RTX 5060 8 GB GPU (`CUDA Graph`, PyTorch BF16) | `10` concurrent calls | `10 / 10` (`0` err) | `61.7 / 117.6 / 140.7 ms` | `1,673 MB` / `23%` |
+| NVIDIA RTX 5060 8 GB GPU (`CUDA Graph`, PyTorch BF16) | **`20` concurrent calls** | **`20 / 20` (`0` err)** | **`48.3 / 114.3 / 127.0 ms`** | **`1,919 MB` / `34%`** |
+| NVIDIA RTX 5060 8 GB GPU (`CUDA Graph`, PyTorch BF16) | `30` concurrent calls | `30 / 30` (`0` err) | `86.2 / 359.4 / 523.6 ms` | `2,062 MB` / `33%` |
 
-*Single-worker sweet spot is **20 simultaneous `< 130 ms` p99 calls** using only `1.9 GB` VRAM (Python GIL caps single-process concurrency above ~25 calls; running multiple independent `uvicorn` workers across a 20 GB `GEX44` GPU scales capacity linearly across workers).*
+*Hardware architecture insight: INT8 ONNX Runtime releases the Python GIL completely and executes lock-free AVX-512 VNNI (`VPDPBUSD`) kernels across cores — so modern AVX-512 VNNI server CPUs (Intel Xeon Ice Lake/Sapphire Rapids, AMD EPYC Genoa/Turin, or even a 4-core Tiger Lake laptop) sustain **`16–32` simultaneous `< 170 ms` p99 live `ulaw_8k` phone calls per 4 cores with ZERO GPU**. Non-AVX-512 CPUs still achieve `< 150 ms` p99 at `8` simultaneous calls (`--threads 1`, `allow_spinning=0`).*
 
 ### 3. Out-of-Domain General Vietnamese 8 kHz Retention (`doof-ferb/LSVSC`, CC-BY-4.0 — 119 unseen non-medical calls)
 
@@ -235,8 +241,10 @@ docker run --rm -p 127.0.0.1:8000:8000 asr-box:cpu
 | Path | Purpose |
 | --- | --- |
 | `asr_box/audio.py` | 16 kHz mono + 2-channel stereo SIP loader, live `pcm16_16k`/`pcm16_8k`/`ulaw_8k` G.711 RTP chunk decoder, ITU-T G.711 μ-law + pink-noise + hold-tone simulator |
+| `asr_box/fbank_np.py` | Zero-PyTorch pure-NumPy exact Kaldi 80-bin fbank (`mean_diff = 3e-6` vs `torchaudio.compliance.kaldi.fbank`) |
 | `asr_box/itn.py` | Zero-latency (`0.28 ms`) prose-safe Vietnamese telephony Inverse Text Normalization (numbers, VND currency, mobile/1900 hotlines, dates, percentages) |
-| `asr_box/streaming.py` | Stateful causal `ChunkFormer-RNNT` streaming engine with static-shape CUDA Graph encoder replay (`2.09 ms`), CPU `kaldi.fbank`, RNN-T predictor cache reuse, and incremental narrowband hold-tone + Silero VAD guard |
+| `asr_box/streaming.py` | Dual-engine causal `ChunkFormer-RNNT` streamer: GPU static CUDA Graph (`2.09 ms`) + zero-PyTorch CPU INT8 ONNX Runtime (`121 MB`, `16.4x RT` on 4 cores), RNN-T cache reuse, narrowband hold-tone + Silero VAD guard |
+| `export_streaming_onnx.py` | Zero-unfold static-gather ONNX + INT8 (`QUInt8`) exporter for causal `ChunkFormer-RNNT` (`0.99927` cosine parity) |
 | `asr_box/vad.py` | Bundled pure-ONNX Silero VAD (`MIT`, zero PyTorch dependency at inference) |
 | `asr_box/postproc.py` | Unconditional YouTube/subtitle hallucination clause stripping, repetition-loop collapse, deterministic lexicon/hotword + UK postcode normalization |
 | `asr_box/engines.py` | Unified offline `ASREngine` (`parakeet`, `whisper-turbo`, `custom-ct2`, `stock-whisper`) with Stereo SIP Agent/Caller diarization, mono turn fallback, ITN, and Windows CUDA DLL auto-discovery |

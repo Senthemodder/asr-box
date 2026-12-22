@@ -175,6 +175,8 @@ def main() -> int:
     ap.add_argument("--chunk-size", type=int, default=4)
     ap.add_argument("--left-context", type=int, default=64)
     ap.add_argument("--levels", default="10,25,40", help="Comma-separated simultaneous call counts")
+    ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--port", type=int, default=18093)
     ap.add_argument("--out-json", default="concurrency_report.json")
     args = ap.parse_args()
@@ -191,6 +193,8 @@ def main() -> int:
         p = Path(r["audio_path"])
         if not p.is_absolute():
             p = manifest.parent / p
+        if not p.is_file():
+            continue
         wav, _ = load_audio_16k(p)
         frames: List[bytes] = []
         for pos in range(0, len(wav), step_samp):
@@ -210,7 +214,8 @@ def main() -> int:
             "TRANSFORMERS_OFFLINE": "1",
             "ASR_BOX_STREAM_ONLY": "1",
             "ASR_BOX_STREAM_MODEL_PATH": str(args.model_path),
-            "ASR_BOX_DEVICE": "cuda",
+            "ASR_BOX_DEVICE": args.device,
+            "ASR_BOX_THREADS": str(args.threads),
         }
     )
     log_path = Path(args.out_json).with_suffix(".server.log")
