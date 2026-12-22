@@ -13,6 +13,42 @@ from scipy.signal import butter, resample_poly, sosfiltfilt
 SAMPLE_RATE = 16000
 
 
+def _build_ulaw_lut() -> np.ndarray:
+    """Exact ITU-T G.711 mu-law 8-bit byte -> float32 [-1, 1] lookup table (Asterisk/Twilio/RTP)."""
+    u = np.arange(256, dtype=np.int32) ^ 0xFF
+    sign = np.where((u & 0x80) != 0, -1.0, 1.0)
+    exp = (u >> 4) & 0x07
+    mant = u & 0x0F
+    sample = ((mant << 3) + 0x84) << exp
+    sample = sample - 0x84
+    return (sign * (sample / 32768.0)).astype(np.float32)
+
+
+_ULAW_LUT = _build_ulaw_lut()
+
+
+def decode_pcm_chunk(raw: bytes, encoding: str = "pcm16_16k") -> np.ndarray:
+    """Decode live streaming telephony frame (`pcm16_16k`, `pcm16_8k`, or `ulaw_8k`) to 16 kHz float32."""
+    if not raw:
+        return np.empty(0, dtype=np.float32)
+    enc = (encoding or "pcm16_16k").strip().lower()
+    if enc in ("ulaw_8k", "mulaw", "pcmu", "g711_ulaw"):
+        u8 = np.frombuffer(raw, dtype=np.uint8)
+        wav_8k = _ULAW_LUT[u8]
+        return np.ascontiguousarray(resample_poly(wav_8k, 2, 1), dtype=np.float32)
+    if enc in ("pcm16_8k", "slin", "slin8"):
+        n = (len(raw) // 2) * 2
+        if n == 0:
+            return np.empty(0, dtype=np.float32)
+        wav_8k = np.frombuffer(raw[:n], dtype="<i2").astype(np.float32) / 32768.0
+        return np.ascontiguousarray(resample_poly(wav_8k, 2, 1), dtype=np.float32)
+    # Default: 16 kHz signed 16-bit little-endian PCM (Asterisk slin16 / WebAudio)
+    n = (len(raw) // 2) * 2
+    if n == 0:
+        return np.empty(0, dtype=np.float32)
+    return np.ascontiguousarray(np.frombuffer(raw[:n], dtype="<i2").astype(np.float32) / 32768.0)
+
+
 def load_audio_16k(source: Union[str, Path, bytes]) -> Tuple[np.ndarray, int]:
     """Load mono 16 kHz float32 waveform from file path or raw audio bytes."""
     if isinstance(source, (bytes, bytearray)):

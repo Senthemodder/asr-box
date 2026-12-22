@@ -1,0 +1,8 @@
+-r requirements.txt
+torch>=2.5.0
+torchaudio>=2.5.0
+websockets>=12.0
+PyYAML>=6.0
+sentencepiece>=0.2.0
+# Install ChunkFormer streaming runtime without deepspeed bloat:
+#   pip install --no-deps chunkformer>=1.2.2

@@ -8,6 +8,7 @@ Every runtime dependency and pretrained model weight used by `asr-box` is strict
 | EN/EU Primary ASR | [`nvidia/parakeet-tdt-0.6b-v3`](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (INT8 ONNX via `onnx-asr`) | CC-BY-4.0 | Allowed (with attribution to NVIDIA) |
 | Multilingual / VN ASR | [`openai/whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) (CTranslate2 INT8 via `faster-whisper`) | MIT | Allowed |
 | Vietnamese Dialect Base (Optional) | [`erax-ai/EraX-WoW-Turbo-V1.1`](https://huggingface.co/erax-ai/EraX-WoW-Turbo-V1.1) (Whisper-v3-turbo architecture, 8 VN regions) | MIT | Allowed |
+| Live Streaming VN ASR (`< 100ms`) | [`khanhld/chunkformer-rnnt-large-vie`](https://huggingface.co/khanhld/chunkformer-rnnt-large-vie) (113M stateful chunk-streaming Conformer RNN-T) | CC-BY-4.0 | Allowed (with attribution) |
 | Voice Activity Detection | [`snakers4/silero-vad`](https://github.com/snakers4/silero-vad) | MIT | Allowed |
 | ONNX Runtime | `onnxruntime` / `onnx-asr` | MIT | Allowed |
 | CTranslate2 / Faster-Whisper | `ctranslate2` / `faster-whisper` | MIT | Allowed |
