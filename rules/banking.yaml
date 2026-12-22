@@ -1,0 +1,114 @@
+# Plug-and-play deterministic CPU policy rulebook for Banking Fraud Defense & Call Center.
+# Edit templates, required_slots, or tool payloads without retraining the ONNX decision model.
+preset: banking
+domain_code: BANKING
+display_name: Banking Fraud & Support Call Center
+description: Zero-hallucination Vietnamese & English banking anti-fraud lock, card freeze, chargeback, and core support.
+min_confidence: 0.45
+
+fallback:
+  action: ROUTE_LIVE_AGENT
+  intent: TRANSFER_HUMAN_AGENT
+  risk: MEDIUM
+  tone: WARM
+  escalate_human: true
+  sla_seconds: 30
+  tool: pbx.transfer_queue
+  response_template: "Dạ để hỗ trợ chính xác yêu cầu tài chính của quý khách, hệ thống đang kết nối ngay tới tổng đài viên chuyên trách ạ."
+
+intents:
+  FRAUD_SCAM_ALERT:
+    action: FREEZE_IMMEDIATE
+    risk: CRITICAL
+    tone: URGENT
+    escalate_human: true
+    bypass_llm: true
+    sla_seconds: 5
+    tool: fraud.lock_all_channels
+    required_slots: []
+    response_template: "CẢNH BÁO AN NINH P0: Hệ thống đã kích hoạt khóa khẩn cấp giao dịch trực tuyến ({channel_or_default}, số tiền ghi nhận: {amount_or_default}) và chuyển thẳng đội Phòng chống Gian lận trong 5 giây. Tuyệt đối KHÔNG đọc thêm mã OTP cho bất kỳ ai."
+
+  FREEZE_LOST_CARD:
+    action: LOCK_CARD
+    risk: HIGH
+    tone: CALM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 15
+    tool: card.temporary_lock
+    required_slots:
+      - channel_bank
+    response_template: "Đã gửi lệnh khóa tạm thời {channel_bank} (mã tham chiếu: {account_ref_or_default}) để bảo vệ số dư của quý khách. Quý khách có thể mở lại hoặc cấp thẻ mới tại ứng dụng bất cứ lúc nào."
+    missing_slot_template: "Dạ để khóa thẻ ngay lập tức, quý khách vui lòng xác nhận loại thẻ (thẻ ATM, Visa hay thẻ tín dụng) và 4 số cuối thẻ ạ."
+
+  DISPUTE_TXN:
+    action: OPEN_CHARGEBACK
+    risk: HIGH
+    tone: CALM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 60
+    tool: core_bank.create_dispute
+    required_slots:
+      - amount
+    response_template: "Đã khởi tạo hồ sơ tra soát giao dịch số tiền {amount} (thời gian: {date_time_or_default}, tham chiếu: {account_ref_or_default}). Mã hồ sơ tra soát đã được gửi về SMS đăng ký."
+    missing_slot_template: "Dạ để mở yêu cầu tra soát giao dịch nhanh, quý khách vui lòng cho biết chính xác số tiền giao dịch và ngày phát sinh ạ."
+
+  CHECK_BALANCE_TXN:
+    action: VERIFY_AND_QUERY
+    risk: LOW
+    tone: NEUTRAL
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 60
+    tool: core_bank.read_statement
+    required_slots:
+      - account_ref
+    response_template: "Đang gửi yêu cầu xác thực OTP cho tài khoản {account_ref} để tra cứu số dư và sao kê giao dịch gần nhất ({date_time_or_default})."
+    missing_slot_template: "Dạ để tra cứu số dư hoặc lịch sử chuyển khoản bảo mật, quý khách vui lòng đọc 4 số cuối số tài khoản hoặc số điện thoại đăng ký ạ."
+
+  LOAN_RATE_INQUIRY:
+    action: QUOTE_PRODUCT
+    risk: LOW
+    tone: WARM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 180
+    tool: crm.route_rm_lead
+    required_slots: []
+    response_template: "Đã ghi nhận nhu cầu tư vấn sản phẩm tài chính/lãi suất ({amount_or_default}, {channel_or_default}). Chuyên viên quan hệ khách hàng (RM) sẽ gửi biểu lãi suất chính thức hiện hành và gọi tư vấn chi tiết ạ."
+
+  UNLOCK_APP_PIN:
+    action: RESET_AUTH_FLOW
+    risk: MEDIUM
+    tone: CALM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 90
+    tool: iam.initiate_ekyc_unlock
+    required_slots:
+      - account_ref
+    response_template: "Đã kích hoạt luồng mở khóa ứng dụng / cấp lại SmartOTP qua xác thực eKYC CCCD gắn chip cho tài khoản {account_ref}. Quý khách vui lòng kiểm tra thông báo trên điện thoại ạ."
+    missing_slot_template: "Dạ để mở khóa ứng dụng ngân hàng hoặc đặt lại mật khẩu, quý khách vui lòng cung cấp số điện thoại đăng ký hoặc 4 số cuối tài khoản ạ."
+
+  TRANSFER_HUMAN_AGENT:
+    action: ROUTE_LIVE_AGENT
+    risk: MEDIUM
+    tone: WARM
+    escalate_human: true
+    bypass_llm: true
+    sla_seconds: 20
+    tool: pbx.transfer_queue
+    required_slots: []
+    response_template: "Dạ em đã ghi nhận yêu cầu gặp trực tiếp tổng đài viên và đang chuyển tuyến ưu tiên ngay bây giờ ạ."
+
+  BANK_BRANCH_FEE_INFO:
+    action: ANSWER_POLICY
+    risk: LOW
+    tone: NEUTRAL
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 300
+    tool: crm.send_info_sms
+    required_slots: []
+    response_template: "Hệ thống chi nhánh giao dịch từ 08:00–16:30 (Thứ 2–Thứ 6), chuyển khoản nhanh Napas 24/7 miễn phí trên ứng dụng. Chi tiết biểu phí và điểm ATM gần nhất đã được gửi qua SMS ạ."

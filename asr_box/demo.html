@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>asr-box — Zero-Egress Live Telephony ASR Console</title>
+<title>asr-box — Zero-Egress Voice-to-Decision Console</title>
 <style>
   :root {
     --bg: #0b0f17;
@@ -12,8 +12,10 @@
     --text: #e6edf7;
     --muted: #8ea0bc;
     --accent: #38bdf8;
+    --violet: #a78bfa;
     --ok: #22c55e;
     --warn: #f59e0b;
+    --high: #fb923c;
     --danger: #ef4444;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
@@ -22,7 +24,7 @@
   body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.45; }
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--border); background: #0f1523;
+    gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--border); background: #0f1523;
   }
   .brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
   .brand span { color: var(--accent); }
@@ -30,29 +32,34 @@
   .pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); }
   .pill.ok { border-color: #1f5134; color: var(--ok); background: #0d2218; }
   .pill.accent { border-color: #164e63; color: var(--accent); background: #0b2230; }
-  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px; padding: 20px 24px; max-width: 1440px; margin: 0 auto; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
-  h2 { margin: 0; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+  .pill.violet { border-color: #4c1d95; color: var(--violet); background: #1e1338; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 18px; padding: 18px 24px; max-width: 1520px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 13px; }
+  .card.wide { grid-column: 1 / -1; }
+  h2 { margin: 0; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   h2 small { font-family: var(--mono); font-size: 11px; color: var(--accent); font-weight: 500; }
   .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  select, input[type="text"], input[type="file"] {
+  select, input[type="text"], input[type="file"], textarea {
     background: #0b101b; color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 7px 10px; font-size: 13px; font-family: var(--sans);
   }
+  textarea { width: 100%; min-height: 64px; resize: vertical; }
   label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
   button {
     background: var(--accent); color: #05111c; border: 0; border-radius: 8px;
     padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
   }
-  button.secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+  button.secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+  button.chip { padding: 5px 10px; font-size: 12px; border-radius: 999px; background: #131c31; color: #cbd5e1; border: 1px solid #2b3a58; font-weight: 500; }
+  button.chip:hover { border-color: var(--accent); color: var(--accent); }
   button.danger { background: var(--danger); color: #fff; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .stat { background: #0b101b; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
   .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-  .stat .v { font-family: var(--mono); font-size: 16px; font-weight: 700; margin-top: 2px; color: var(--text); }
+  .stat .v { font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 2px; color: var(--text); }
   .transcript {
-    min-height: 170px; max-height: 360px; overflow-y: auto; background: #070b12;
+    min-height: 110px; max-height: 260px; overflow-y: auto; background: #070b12;
     border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
     font-size: 15px; white-space: pre-wrap; word-break: break-word;
   }
@@ -66,23 +73,51 @@
   .spk.caller, .spk.speaker_1 { background: #14532d; color: #86efac; }
   .ts { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-right: 8px; }
   .note { font-size: 12px; color: var(--muted); }
+  .dec-panel {
+    background: #080d18; border: 1px solid #273759; border-radius: 10px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .dec-code {
+    font-family: var(--mono); font-size: 12.5px; padding: 9px 11px; border-radius: 8px;
+    background: #0f172a; border: 1px solid #312e81; color: #c4b5fd; word-break: break-word;
+  }
+  .dec-meta { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-family: var(--mono); font-size: 11.5px; }
+  .badge { padding: 3px 8px; border-radius: 6px; font-weight: 700; border: 1px solid var(--border); }
+  .badge.LOW { background: #0d2218; color: var(--ok); border-color: #1f5134; }
+  .badge.MEDIUM { background: #291e08; color: var(--warn); border-color: #6b4e16; }
+  .badge.HIGH { background: #2c1608; color: var(--high); border-color: #7c2d12; }
+  .badge.CRITICAL { background: #330d12; color: #fca5a5; border-color: var(--danger); }
+  .badge.info { background: #0b2230; color: var(--accent); border-color: #164e63; }
+  .dec-resp {
+    background: #0b1322; border-left: 3px solid var(--ok); padding: 10px 12px;
+    border-radius: 0 8px 8px 0; font-size: 14px; color: #f1f5f9;
+  }
+  .dec-resp.escalate { border-left-color: var(--danger); background: #1c0f14; }
+  pre.tool-json {
+    margin: 0; background: #060a12; border: 1px solid #1e293b; border-radius: 8px;
+    padding: 9px 11px; font-family: var(--mono); font-size: 11.5px; color: #93c5fd;
+    overflow-x: auto; max-height: 160px;
+  }
+  .two-col { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; }
+  @media (max-width: 820px) { .two-col { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand"><span>asr-box</span> Zero-Egress Telephony ASR Console</div>
+  <div class="brand"><span>asr-box</span> Zero-Egress Voice-to-Decision Console</div>
   <div class="pills">
     <span id="p-offline" class="pill">CHECKING /health...</span>
     <span id="p-backend" class="pill">backend: --</span>
     <span id="p-stream" class="pill">stream: --</span>
+    <span id="p-decision" class="pill">decision: --</span>
     <span id="p-lic" class="pill ok">MIT / Apache-2.0 / CC-BY-4.0</span>
   </div>
 </header>
 
 <main>
-  <!-- Tier 1: Live WebSocket Streaming -->
+  <!-- Tier 1: Live WebSocket Streaming + Inline Sub-100ms Voice-to-Decision -->
   <section class="card">
-    <h2>Tier 1 — Live Streaming Voicebot <small>WS /v1/audio/stream</small></h2>
+    <h2>Tier 1 — Live Streaming Voice &rarr; Symbolic Decision <small>WS /v1/audio/stream</small></h2>
     <div class="controls">
       <select id="ws-enc">
         <option value="ulaw_8k" selected>ulaw_8k (G.711 RTP)</option>
@@ -92,24 +127,33 @@
         <option value="4" selected>chunk=4 (320ms)</option>
         <option value="8">chunk=8 (640ms)</option>
       </select>
-      <label class="chk"><input id="ws-itn" type="checkbox" checked> Telephony ITN (CRM digits)</label>
+      <select id="ws-preset">
+        <option value="clinic" selected>Preset: Clinic / Healthcare</option>
+        <option value="banking">Preset: Banking / Fraud</option>
+        <option value="auto">Preset: Auto-Detect</option>
+      </select>
+      <label class="chk"><input id="ws-itn" type="checkbox" checked> ITN</label>
+      <label class="chk"><input id="ws-decide" type="checkbox" checked> Symbolic Decision AI</label>
     </div>
     <div class="controls">
       <button id="btn-mic-start">Start Live Mic</button>
       <button id="btn-mic-stop" class="danger" disabled>Stop &amp; Finalize (EOS)</button>
       <label class="note" style="margin-left:auto">Or stream local WAV live:</label>
-      <input id="ws-file" type="file" accept=".wav,audio/*" style="max-width:210px">
+      <input id="ws-file" type="file" accept=".wav,audio/*" style="max-width:200px">
     </div>
     <div class="stats">
       <div class="stat"><div class="k">Chunk TCP</div><div id="st-chunk" class="v">-- ms</div></div>
-      <div class="stat"><div class="k">EOS &rarr; Final</div><div id="st-eos" class="v">-- ms</div></div>
-      <div class="stat"><div class="k">Server EOS</div><div id="st-srv" class="v">-- ms</div></div>
-      <div class="stat"><div class="k">Audio Sent</div><div id="st-dur" class="v">0.0s</div></div>
+      <div class="stat"><div class="k">ASR EOS</div><div id="st-srv" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">Decision CPU</div><div id="st-dec" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">Voice&rarr;Action</div><div id="st-total" class="v">-- ms</div></div>
     </div>
-    <div id="ws-out" class="transcript"><span class="note">Press "Start Live Mic" or pick a local .wav to stream live binary frames over WebSocket with zero external egress...</span></div>
+    <div id="ws-out" class="transcript"><span class="note">Press "Start Live Mic" or pick an 8 kHz WAV to watch Audio &rarr; Live Transcript &rarr; Symbolic Decision Code &rarr; Deterministic Approved Action run offline on CPU...</span></div>
+    <div id="ws-dec-box" class="dec-panel">
+      <span class="note">Symbolic Decision Output ("Hebrew" Protocol &rarr; Deterministic YAML CPU Interpreter) appears here automatically on EOS.</span>
+    </div>
   </section>
 
-  <!-- Tier 2: Post-Call / Stereo SIP Clinical QA -->
+  <!-- Tier 2: Post-Call / Stereo SIP Clinical QA + Decision -->
   <section class="card">
     <h2>Tier 2 — Post-Call QA &amp; Stereo SIP Diarization <small>POST /v1/audio/transcriptions</small></h2>
     <div class="controls">
@@ -119,11 +163,17 @@
         <option value="en">en (English)</option>
         <option value="">auto</option>
       </select>
-      <label class="chk"><input id="t2-diarize" type="checkbox" checked> Stereo / Speaker Diarize</label>
-      <label class="chk"><input id="t2-itn" type="checkbox" checked> Telephony ITN</label>
+      <select id="t2-preset">
+        <option value="clinic" selected>Preset: Clinic</option>
+        <option value="banking">Preset: Banking</option>
+        <option value="auto">Preset: Auto</option>
+      </select>
+      <label class="chk"><input id="t2-diarize" type="checkbox" checked> Stereo Diarize</label>
+      <label class="chk"><input id="t2-itn" type="checkbox" checked> ITN</label>
+      <label class="chk"><input id="t2-decide" type="checkbox" checked> Decision</label>
     </div>
     <div class="controls">
-      <input id="t2-prompt" type="text" placeholder="Optional domain hotwords (e.g. thuyên tắc huyết khối, Vietcombank)" style="flex:1;min-width:220px">
+      <input id="t2-prompt" type="text" placeholder="Optional domain hotwords (e.g. thuyên tắc huyết khối, Vietcombank)" style="flex:1;min-width:210px">
       <button id="btn-t2-run">Transcribe Offline</button>
     </div>
     <div class="stats">
@@ -133,11 +183,79 @@
       <div class="stat"><div class="k">Mode</div><div id="t2-mode" class="v">--</div></div>
     </div>
     <div id="t2-out" class="transcript"><span class="note">Upload any mono or 2-channel stereo SIP recording (Left=Agent, Right=Caller). Inspect DevTools Network tab to confirm 0 external calls.</span></div>
+    <div id="t2-dec-box" class="dec-panel">
+      <span class="note">Caller-channel Symbolic Decision &amp; compliance tool payload will appear here when "Decision" is enabled.</span>
+    </div>
+  </section>
+
+  <!-- Card 3: Interactive Symbolic Decision AI + Plug-and-Play YAML Policy Sandbox -->
+  <section class="card wide">
+    <h2>Symbolic Decision AI &amp; Deterministic CPU Policy Interpreter <small>POST /v1/decide &bull; Zero Hallucination &bull; Hot-Reloadable YAML</small></h2>
+    <div class="controls">
+      <select id="dec-preset">
+        <option value="clinic" selected>Clinic / Healthcare Triage (rules/clinic.yaml)</option>
+        <option value="banking">Banking Fraud &amp; Support (rules/banking.yaml)</option>
+        <option value="auto">Auto-Detect Domain</option>
+      </select>
+      <label class="chk"><input id="dec-itn" type="checkbox" checked> Apply Telephony ITN First</label>
+      <button id="btn-dec-run">Run Symbolic Decision (~10 ms CPU)</button>
+      <span class="note" style="margin-left:auto">One-click live test utterances:</span>
+    </div>
+    <div class="controls" id="dec-chips">
+      <button type="button" class="chip" data-preset="clinic" data-text="mẹ tôi năm nay năm mươi lăm tuổi chuẩn bị phẫu thuật cắt túi mật tôi rất lo lắng liệu mẹ tôi có nguy cơ">Clinic: Post-Op Risk (VietMed)</button>
+      <button type="button" class="chip" data-preset="clinic" data-text="vừa xuất viện sau phẫu thuật ung thư đại tràng tuy nhiên trên da người nhà em gần đây đã xuất hiện các vết bầm">Clinic: Post-Op Bruising (VietMed)</button>
+      <button type="button" class="chip" data-preset="clinic" data-text="cho tôi hỏi làm sao để tôi biết khi nào nên ngưng điều trị thuốc chống đông máu">Clinic: Stop Meds Safety Gate</button>
+      <button type="button" class="chip" data-preset="clinic" data-text="em muốn đặt lịch khám chuyên khoa tim mạch vào sáng mai chín giờ">Clinic: Book Appointment (Slot OK)</button>
+      <button type="button" class="chip" data-preset="banking" data-text="cứu tôi với tôi vừa lỡ đọc mã OTP cho kẻ giả danh công an tài khoản thẻ Visa bị trừ mười lăm triệu năm trăm nghìn đồng">Banking: OTP Scam P0 Freeze</button>
+      <button type="button" class="chip" data-preset="banking" data-text="anh làm rớt mất ví ngoài đường nhờ khóa tạm thẻ Visa đuôi bốn tám hai chín giúp anh">Banking: Freeze Lost Visa</button>
+      <button type="button" class="chip" data-preset="banking" data-text="quẹt thẻ bị trừ tiền hai lần mà ngân hàng chưa hoàn lại tiền cho tôi">Banking: Dispute (Missing Amount Slot)</button>
+    </div>
+    <textarea id="dec-input" placeholder="Type or click any Vietnamese / English call transcript above..."></textarea>
+    <div id="dec-out" class="dec-panel">
+      <span class="note">Click any scenario button or press "Run Symbolic Decision" to inspect the compact ONNX symbolic protocol tokens and deterministic YAML CPU interpreter output.</span>
+    </div>
   </section>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function renderDecisionPanel(container, dec, extraHeader) {
+  if (!dec) {
+    container.innerHTML = `<span class="note">No decision returned (enable Decision checkbox and check /health).</span>`;
+    return;
+  }
+  const t = dec.timings_ms || {};
+  const risk = dec.risk || "LOW";
+  const escCls = dec.escalate_human ? "escalate" : "";
+  const badges = [
+    `<span class="badge ${esc(risk)}">RISK: ${esc(risk)}</span>`,
+    `<span class="badge info">ACT: ${esc(dec.action)}</span>`,
+    `<span class="badge info">INT: ${esc(dec.intent)} (${((dec.intent_confidence || 0) * 100).toFixed(1)}%)</span>`,
+    `<span class="badge">STATUS: ${esc(dec.status)}</span>`,
+    `<span class="badge">ONNX: ${Number(t.router_onnx_ms || 0).toFixed(2)} ms</span>`,
+    `<span class="badge">CPU INTERP: ${Number(t.interpreter_cpu_ms || 0).toFixed(3)} ms</span>`,
+  ];
+  if (extraHeader) badges.push(`<span class="badge LOW">${esc(extraHeader)}</span>`);
+  if (dec.escalate_human) badges.push(`<span class="badge CRITICAL">HUMAN ESCALATION (SLA ${dec.sla_seconds}s)</span>`);
+
+  const toolJson = JSON.stringify(dec.tool_call || {}, null, 2);
+  container.innerHTML = `
+    <div class="dec-meta">${badges.join("")}</div>
+    <div class="dec-code">${esc(dec.symbolic_code || "")}</div>
+    <div class="two-col">
+      <div>
+        <div class="note" style="margin-bottom:4px">Deterministic CPU Interpreter Response (Zero-Hallucination YAML Policy):</div>
+        <div class="dec-resp ${escCls}">${esc(dec.response_text || "(no response)")}</div>
+      </div>
+      <div>
+        <div class="note" style="margin-bottom:4px">Structured Action / Webhook Tool Payload:</div>
+        <pre class="tool-json">${esc(toolJson)}</pre>
+      </div>
+    </div>
+  `;
+}
 
 async function refreshHealth() {
   try {
@@ -148,6 +266,12 @@ async function refreshHealth() {
     $("p-backend").textContent = `tier2: ${h.backend} (${h.device})`;
     $("p-stream").textContent = h.streaming_ready ? "tier1: streaming READY" : "tier1: disabled";
     $("p-stream").className = "pill " + (h.streaming_ready ? "ok" : "");
+    if (h.decision_ready) {
+      $("p-decision").textContent = `decision: ONNX INT8 (${h.decision_model_mb} MB) [${(h.decision_presets || []).join("+")}]`;
+      $("p-decision").className = "pill violet";
+    } else {
+      $("p-decision").textContent = "decision: disabled";
+    }
   } catch (e) {
     $("p-offline").textContent = "SERVER OFFLINE";
   }
@@ -206,7 +330,9 @@ function wsEndpointUrl() {
   const enc = $("ws-enc").value;
   const c = $("ws-chunk").value;
   const itn = $("ws-itn").checked ? "true" : "false";
-  return `${proto}://${location.host}/v1/audio/stream?encoding=${enc}&chunk_size=${c}&left_context=64&itn=${itn}`;
+  const dec = $("ws-decide").checked ? "true" : "false";
+  const preset = encodeURIComponent($("ws-preset").value);
+  return `${proto}://${location.host}/v1/audio/stream?encoding=${enc}&chunk_size=${c}&left_context=64&itn=${itn}&decide=${dec}&preset=${preset}`;
 }
 
 function renderStreamText(partial, isFinal) {
@@ -215,10 +341,27 @@ function renderStreamText(partial, isFinal) {
     committedText = (committedText ? committedText + "\n" : "") + (partial || "(silence / hold-tone filtered)");
     box.textContent = committedText;
   } else {
-    box.innerHTML = (committedText ? committedText.replace(/</g, "&lt;") + "\n" : "") +
-      `<span class="partial">${(partial || "").replace(/</g, "&lt;")}</span>`;
+    box.innerHTML = (committedText ? esc(committedText) + "\n" : "") +
+      `<span class="partial">${esc(partial || "")}</span>`;
   }
   box.scrollTop = box.scrollHeight;
+}
+
+function handleFinalWsEvent(ev, eosStartTs) {
+  const asrMs = Number(ev.eos_latency_ms || 0);
+  $("st-srv").textContent = asrMs.toFixed(1) + " ms";
+  if (ev.decision && ev.decision.timings_ms) {
+    const decMs = Number(ev.decision.timings_ms.decision_total_ms || 0);
+    const totMs = Number(ev.total_voice_to_action_ms || (asrMs + decMs));
+    $("st-dec").textContent = decMs.toFixed(1) + " ms";
+    $("st-total").textContent = totMs.toFixed(1) + " ms";
+    renderDecisionPanel($("ws-dec-box"), ev.decision, `TOTAL VOICE->ACTION: ${totMs.toFixed(1)} ms`);
+  } else {
+    $("st-dec").textContent = "-- ms";
+    const tcpMs = eosStartTs ? (performance.now() - eosStartTs) : asrMs;
+    $("st-total").textContent = tcpMs.toFixed(1) + " ms";
+  }
+  renderStreamText(ev.text, true);
 }
 
 $("btn-mic-start").onclick = async () => {
@@ -233,13 +376,9 @@ $("btn-mic-start").onclick = async () => {
       const now = performance.now();
       if (ev.type === "partial") {
         if (lastSendTs) $("st-chunk").textContent = (now - lastSendTs).toFixed(1) + " ms";
-        $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
         renderStreamText(ev.text, false);
       } else if (ev.type === "final") {
-        if (eosSendTs) $("st-eos").textContent = (now - eosSendTs).toFixed(1) + " ms";
-        $("st-srv").textContent = (ev.eos_latency_ms || 0).toFixed(1) + " ms";
-        $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
-        renderStreamText(ev.text, true);
+        handleFinalWsEvent(ev, eosSendTs);
       }
     };
     mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -276,7 +415,7 @@ $("btn-mic-stop").onclick = () => {
   if (ws && ws.readyState === 1) {
     eosSendTs = performance.now();
     ws.send(JSON.stringify({ event: "eos" }));
-    setTimeout(() => { if (ws) { ws.close(); ws = null; } }, 600);
+    setTimeout(() => { if (ws) { ws.close(); ws = null; } }, 800);
   }
   $("btn-mic-start").disabled = false;
   $("btn-mic-stop").disabled = true;
@@ -305,13 +444,9 @@ $("ws-file").onchange = async (e) => {
     const now = performance.now();
     if (ev.type === "partial") {
       if (sendTs) $("st-chunk").textContent = (now - sendTs).toFixed(1) + " ms";
-      $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
       renderStreamText(ev.text, false);
     } else if (ev.type === "final") {
-      if (eosTs) $("st-eos").textContent = (now - eosTs).toFixed(1) + " ms";
-      $("st-srv").textContent = (ev.eos_latency_ms || 0).toFixed(1) + " ms";
-      $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
-      renderStreamText(ev.text, true);
+      handleFinalWsEvent(ev, eosTs);
       sock.close();
     }
   };
@@ -339,6 +474,8 @@ $("btn-t2-run").onclick = async () => {
     fd.append("response_format", "verbose_json");
     fd.append("diarize", $("t2-diarize").checked ? "true" : "false");
     fd.append("itn", $("t2-itn").checked ? "true" : "false");
+    fd.append("decide", $("t2-decide").checked ? "true" : "false");
+    fd.append("preset", $("t2-preset").value);
     const t0 = performance.now();
     const r = await fetch("/v1/audio/transcriptions", { method: "POST", body: fd });
     const data = await r.json();
@@ -351,11 +488,14 @@ $("btn-t2-run").onclick = async () => {
     $("t2-mode").textContent = (data.asr_box && data.asr_box.diarization_mode) || "mono";
     if (data.segments && data.segments.length) {
       $("t2-out").innerHTML = data.segments.map((s) => {
-        const spk = s.speaker ? `<span class="spk ${s.speaker}">${s.speaker}</span>` : "";
-        return `<div class="seg"><span class="ts">${s.start.toFixed(2)}s–${s.end.toFixed(2)}s</span>${spk}${(s.text || "").replace(/</g, "&lt;")}</div>`;
+        const spk = s.speaker ? `<span class="spk ${esc(s.speaker)}">${esc(s.speaker)}</span>` : "";
+        return `<div class="seg"><span class="ts">${s.start.toFixed(2)}s&ndash;${s.end.toFixed(2)}s</span>${spk}${esc(s.text || "")}</div>`;
       }).join("");
     } else {
       $("t2-out").textContent = data.text || "(silence / hold-tone filtered)";
+    }
+    if (data.decision) {
+      renderDecisionPanel($("t2-dec-box"), data.decision, "POST-CALL DECISION");
     }
   } catch (err) {
     $("t2-out").textContent = "Error: " + err;
@@ -363,6 +503,39 @@ $("btn-t2-run").onclick = async () => {
     $("btn-t2-run").disabled = false;
   }
 };
+
+async function runDecisionSandbox() {
+  const txt = $("dec-input").value.trim();
+  if (!txt) return;
+  $("btn-dec-run").disabled = true;
+  try {
+    const r = await fetch("/v1/decide", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: txt,
+        preset: $("dec-preset").value,
+        itn: $("dec-itn").checked,
+      }),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    renderDecisionPanel($("dec-out"), data, `TOTAL: ${Number(data.timings_ms.decision_total_ms || 0).toFixed(2)} ms`);
+  } catch (err) {
+    $("dec-out").innerHTML = `<span class="note">Error: ${esc(err)}</span>`;
+  } finally {
+    $("btn-dec-run").disabled = false;
+  }
+}
+
+$("btn-dec-run").onclick = runDecisionSandbox;
+$("dec-chips").addEventListener("click", (e) => {
+  const btn = e.target.closest("button.chip");
+  if (!btn) return;
+  $("dec-preset").value = btn.dataset.preset || "clinic";
+  $("dec-input").value = btn.dataset.text || "";
+  runDecisionSandbox();
+});
 </script>
 </body>
 </html>

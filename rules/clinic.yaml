@@ -1,0 +1,112 @@
+# Plug-and-play deterministic CPU policy rulebook for Clinic / Healthcare Reception & Triage.
+# Edit templates, required_slots, or tool payloads without retraining the ONNX decision model.
+preset: clinic
+domain_code: CLINIC
+display_name: Clinic & Healthcare Triage
+description: Zero-hallucination Vietnamese & English medical triage, post-op escalation, and clinic reception.
+min_confidence: 0.45
+
+fallback:
+  action: CLARIFY_OR_ESCALATE
+  intent: HUMAN_REVIEW
+  risk: MEDIUM
+  tone: WARM
+  escalate_human: true
+  sla_seconds: 60
+  tool: pbx.route_nurse_desk
+  response_template: "Dạ để đảm bảo chính xác thông tin y tế, hệ thống đang chuyển cuộc gọi của anh/chị sang điều dưỡng trực để hỗ trợ ngay ạ."
+
+intents:
+  EMERGENCY_RED_FLAG:
+    action: ESCALATE_ER
+    risk: CRITICAL
+    tone: URGENT
+    escalate_human: true
+    bypass_llm: true
+    sla_seconds: 10
+    tool: er.dispatch_triage
+    required_slots: []
+    response_template: "CẢNH BÁO KHẨN CẤP: Ghi nhận dấu hiệu nguy hiểm ({symptom_or_default}). Hệ thống đã bật ưu tiên cấp cứu và kết nối ngay bác sĩ trực — vui lòng gọi 115 hoặc đến khoa Cấp cứu gần nhất nếu triệu chứng nặng thêm."
+
+  POST_OP_COMPLICATION:
+    action: NURSE_CALLBACK_URGENT
+    risk: HIGH
+    tone: URGENT
+    escalate_human: true
+    bypass_llm: true
+    sla_seconds: 30
+    tool: clinic.nurse_escalation
+    required_slots: []
+    response_template: "Ghi nhận tình trạng liên quan phẫu thuật ({condition_or_default}, {symptom_or_default}, bệnh nhân {age_or_default}). Hệ thống đã tạo phiếu ưu tiên cao và chuyển trực tiếp bác sĩ/điều dưỡng chuyên khoa liên hệ trong 30 giây."
+
+  STOP_MEDICATION_ADVICE:
+    action: DOCTOR_REVIEW_REQUIRED
+    risk: HIGH
+    tone: CALM
+    escalate_human: true
+    bypass_llm: true
+    sla_seconds: 60
+    tool: pharmacy.md_consult
+    required_slots: []
+    response_template: "LƯU Ý AN TOÀN: Anh/chị tuyệt đối không tự ý ngưng hoặc thay đổi liều thuốc ({medication_or_default}) khi chưa có chỉ định của bác sĩ điều trị. Hệ thống đã chuyển hồ sơ sang bác sĩ trực để tư vấn phác đồ chính xác."
+
+  BOOK_APPOINTMENT:
+    action: SCHEDULE_VISIT
+    risk: LOW
+    tone: WARM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 120
+    tool: his.book_appointment
+    required_slots:
+      - date_time
+    response_template: "Đã ghi nhận yêu cầu đặt lịch khám ({condition_or_default}) vào thời gian {date_time}. Hệ thống đang giữ khung giờ và sẽ gửi tin nhắn xác nhận mã khám ngay ạ."
+    missing_slot_template: "Dạ hệ thống đã nhận yêu cầu đặt lịch khám ({condition_or_default}). Anh/chị muốn đặt lịch vào ngày và khung giờ nào để em giữ chỗ ngay ạ?"
+
+  REFILL_RX:
+    action: QUEUE_REFILL
+    risk: MEDIUM
+    tone: WARM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 180
+    tool: pharmacy.queue_refill
+    required_slots:
+      - medication
+    response_template: "Đã tiếp nhận yêu cầu cấp lại đơn thuốc ({medication}). Hệ thống đã chuyển dược sĩ kiểm tra đơn cũ và xác nhận thời gian nhận thuốc ạ."
+    missing_slot_template: "Dạ anh/chị vui lòng đọc tên thuốc hoặc mã đơn thuốc cần cấp lại để hệ thống chuyển dược sĩ kiểm tra ngay ạ."
+
+  CHECK_LAB_RESULT:
+    action: FETCH_LAB_STATUS
+    risk: LOW
+    tone: NEUTRAL
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 120
+    tool: lis.lookup_result
+    required_slots:
+      - account_ref
+    response_template: "Đang tra cứu kết quả xét nghiệm cho mã hồ sơ/SĐT {account_ref}. Kết quả sẽ được gửi qua SMS bảo mật ngay sau khi xác thực."
+    missing_slot_template: "Dạ để tra cứu kết quả xét nghiệm bảo mật, anh/chị vui lòng cung cấp mã bệnh nhân hoặc 4 số cuối số điện thoại đăng ký ạ."
+
+  SYMPTOM_PREVENT_TRIAGE:
+    action: TRIAGE_INTAKE
+    risk: MEDIUM
+    tone: WARM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 180
+    tool: his.log_triage_note
+    required_slots: []
+    response_template: "Đã ghi nhận thông tin sàng lọc ({condition_or_default}, triệu chứng: {symptom_or_default}, độ tuổi: {age_or_default}) vào hồ sơ bệnh án. Em sẽ chuyển sang chuyên khoa phù hợp để bác sĩ tư vấn dự phòng và hướng dẫn khám chi tiết ạ."
+
+  CLINIC_ADMIN_INFO:
+    action: ANSWER_POLICY
+    risk: LOW
+    tone: WARM
+    escalate_human: false
+    bypass_llm: true
+    sla_seconds: 300
+    tool: crm.send_info_sms
+    required_slots: []
+    response_template: "Phòng khám làm việc từ 07:30 đến 19:00 (Thứ 2 – Chủ nhật), có áp dụng bảo hiểm y tế (BHYT) và khám đa chuyên khoa. Hệ thống đã gửi bảng giá và địa chỉ chi tiết qua SMS ạ."

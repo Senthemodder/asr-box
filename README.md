@@ -4,7 +4,8 @@ Self-hosted, airgap-ready **two-tier** speech-to-text built for **8 kHz G.711 PS
 
 1. **Tier 1 — Live Streaming Voicebot / Agent-Assist (`WS /v1/audio/stream`, `35–59 ms` GPU / `53–68 ms` PURE CPU):** True stateful causal chunk-streaming `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`, `113M` params) running EITHER on **GPU (`2.09 ms` static CUDA Graph encoder replay, `35.3 ms` EOS TCP, `20` simultaneous calls at `127 ms` p99)** OR on **PURE CPU with ZERO GPU and ZERO PyTorch (`121 MB` INT8 ONNX via `export_streaming_onnx.py` + pure-NumPy Kaldi fbank — `53.0 ms` p50 / `81.4 ms` p95 EOS TCP, `16.4x` real-time, and `32` simultaneous live `ulaw_8k` phone calls at `66.8 ms` p50 / `167.0 ms` p99 EOS on a 4-core Intel Tiger Lake AVX-512 VNNI laptop CPU!)**. Supports raw `pcm16_16k`, `pcm16_8k`, and native Asterisk/Twilio ITU-T G.711 `ulaw_8k` RTP frames + incremental narrowband hold-tone & Silero VAD guard + `< 0.3 ms` **Vietnamese Telephony ITN** (`?itn=true`).
 2. **Tier 2 — Post-Call / Clinical QA & Stereo SIP Diarization (`POST /v1/audio/transcriptions`, `6.11%` GPU / `13.20%` CPU):** Drop-in OpenAI-compatible HTTP API supporting GPU `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`, `6.11%` 8 kHz WER, `9.0x RT`), **zero-PyTorch CPU-only `chunkformer-onnx`** (`13.20%` 8 kHz VN WER, `10.9x–16.4x RT` on 4 CPU cores), and CPU-only `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0`, `5.4x RT` EN/EU), with native **2-channel Stereo SIP Agent/Caller diarization** (`diarize=true`, Channel 0 = `agent`, Channel 1 = `caller`, plus mono turn-attribution fallback) and **Telephony ITN** (`itn=true`).
-3. **Airgapped Live Browser Demo Console (`GET /demo`, `0` external CDN requests):** Open `http://127.0.0.1:8000/demo` — even directly on a **4-core laptop with zero GPU and zero internet** — for live microphone / local `.wav` WebSocket streaming (`ulaw_8k` / `pcm16_16k`, ITN toggle, live `ms` telemetry) and drag-and-drop Stereo SIP transcription with DevTools proving **zero external egress**.
+3. **Symbolic Decision AI & Deterministic CPU Policy Interpreter (`POST /v1/decide`, `WS /v1/audio/stream?decide=true`, `6.77 ms` CPU / `46.6 ms` TCP Voice→Action):** Zero-PyTorch **`62.96 MB` INT8 ONNX** dual-head neural router (`intfloat/multilingual-e5-small`, `MIT`, lossless Latin/Vietnamese vocab pruning `250k → 111.8k`, `0` tokenization mismatches) that emits compact 6–12 token symbolic action protocols (`DOM | ACT | INT | RISK | TONE | SLOTS`) instead of free-form generative prose, executed in **`0.245 ms`** by a hot-reloadable deterministic YAML CPU interpreter (`rules/clinic.yaml`, `rules/banking.yaml`) with **zero hallucination**, required-slot follow-up guards, and compliance-locked escalation/tool payloads.
+4. **Airgapped Live Browser Demo Console (`GET /demo`, `0` external CDN requests):** Open `http://127.0.0.1:8000/demo` — even directly on a **4-core laptop with zero GPU and zero internet** — for live microphone / local `.wav` WebSocket Voice→Decision→Action streaming, Stereo SIP transcription, and interactive Clinic/Banking policy testing with DevTools proving **zero external egress**.
 
 - **Zero external network calls at runtime:** runs with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and Docker `--network none`. Every baked weight file is pinned in `models/SHA256SUMS.txt`.
 - **100% commercial-clean licenses (`0` AGPL / `0` Non-Commercial):** MIT code + `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`), `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`), `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0`), `openai/whisper-large-v3-turbo` (`MIT`), and `snakers4/silero-vad` (`MIT`). Verified automatically by `python license_audit.py` (`238` packages scanned, `0` violations).
@@ -56,6 +57,25 @@ Simultaneous real-time paced (`320 ms` frame interval) `ulaw_8k` G.711 RTP WebSo
 | NVIDIA RTX 5060 8 GB GPU (`CUDA Graph`, PyTorch BF16) | `30` concurrent calls | `30 / 30` (`0` err) | `86.2 / 359.4 / 523.6 ms` | `2,062 MB` / `33%` |
 
 *Hardware architecture insight: INT8 ONNX Runtime releases the Python GIL completely and executes lock-free AVX-512 VNNI (`VPDPBUSD`) kernels across cores — so modern AVX-512 VNNI server CPUs (Intel Xeon Ice Lake/Sapphire Rapids, AMD EPYC Genoa/Turin, or even a 4-core Tiger Lake laptop) sustain **`16–32` simultaneous `< 170 ms` p99 live `ulaw_8k` phone calls per 4 cores with ZERO GPU**. Non-AVX-512 CPUs still achieve `< 150 ms` p99 at `8` simultaneous calls (`--threads 1`, `allow_spinning=0`).*
+
+### 2b. Symbolic Decision AI & End-to-End Voice-to-Action on Pure CPU (`bench_decision.py`, 4-Core Laptop, 0 GPU, 0 PyTorch)
+
+Instead of waiting `1,500–3,000 ms` for a generative LLM to stream polite prose (and risk hallucinating medical/financial advice), `asr-box` routes finalized transcripts through a **`62.96 MB` INT8 ONNX** dual-head Intent + Risk + BIO-Slot Router (`intfloat/multilingual-e5-small`, `MIT`) that emits compact symbolic protocol tokens (`DOM | ACT | INT | RISK | TONE | SLOTS`), which `asr_box/rules.py` executes deterministically in **`0.245 ms`** against hot-reloadable YAML rulebooks (`rules/clinic.yaml`, `rules/banking.yaml`):
+
+| Metric (`HF_HUB_OFFLINE=1`, Dell Latitude 7320 4-core CPU, `--threads 2`, 0 GPU) | Measured Result |
+| --- | --- |
+| Held-Out Disjoint Validation (`800` utterances, zero template/entity overlap, 16 intents / 8 BIO slots) | **`94.75%`** Intent Acc \| **`95.88%`** Risk Acc \| **`70.85%`** unseen-entity BIO Slot F1 |
+| Unseen Real `VietMed` `8 kHz` Telephony Transcripts (zero train exposure) | **`6 / 6` (`100.0%`)** Intent Acc |
+| Standalone Decision Latency (`95` INT8 ONNX CPU passes + YAML Interpreter) | ONNX **`6.48 ms` p50 / `8.20 ms` p95 / `9.16 ms` p99** \| CPU Interp **`0.245 ms`** \| Total **`6.77 ms` p50 / `8.54 ms` p95** |
+| **Live End-to-End WebSocket Voice → Symbolic Decision → Action** (`ulaw_8k c=4`, 4 unseen `VietMed` calls) | ASR EOS **`19.4 ms`** + Decision **`10.8 ms`** ⇒ **`46.6 ms` p50 / `55.3 ms` max TCP wall** (`4/4` intents correct) |
+| Stereo SIP `POST /v1/audio/transcriptions` (`diarize=true`, `itn=true`, `decide=true`, 4-core CPU) | **`525.4 ms` (`13.83x RT`)** total (caller-channel decision in **`11.30 ms`**) |
+
+*Real live zero-GPU CPU trace (`POST /v1/decide`, `8.72 ms` total):*
+```text
+IN:   "cứu tôi với tôi vừa lỡ đọc mã OTP thẻ Visa bị trừ mười lăm triệu năm trăm nghìn đồng"
+CODE: DOM:BANKING | ACT:FREEZE_IMMEDIATE | INT:FRAUD_SCAM_ALERT | RISK:CRITICAL | TONE:URGENT | SLOTS:{channel_bank="thẻ Visa", amount="15.500.000đ"}
+TOOL: {"tool": "fraud.lock_all_channels", "ready": true, "priority": "P0", "sla_seconds": 5, "args": {"channel_bank": "thẻ Visa", "amount": "15.500.000đ"}}
+```
 
 ### 3. Out-of-Domain General Vietnamese 8 kHz Retention (`doof-ferb/LSVSC`, CC-BY-4.0 — 119 unseen non-medical calls)
 
@@ -243,6 +263,11 @@ docker run --rm -p 127.0.0.1:8000:8000 asr-box:cpu
 | `asr_box/audio.py` | 16 kHz mono + 2-channel stereo SIP loader, live `pcm16_16k`/`pcm16_8k`/`ulaw_8k` G.711 RTP chunk decoder, ITU-T G.711 μ-law + pink-noise + hold-tone simulator |
 | `asr_box/fbank_np.py` | Zero-PyTorch pure-NumPy exact Kaldi 80-bin fbank (`mean_diff = 3e-6` vs `torchaudio.compliance.kaldi.fbank`) |
 | `asr_box/itn.py` | Zero-latency (`0.28 ms`) prose-safe Vietnamese telephony Inverse Text Normalization (numbers, VND currency, mobile/1900 hotlines, dates, percentages) |
+| `asr_box/rules.py` | Hot-reloadable plug-and-play YAML policy registry & deterministic `< 0.3 ms` CPU interpreter (confidence fallback, missing-slot follow-ups, safety hard-floors, tool payloads) |
+| `asr_box/decision.py` | Zero-PyTorch `62.96 MB` INT8 ONNX dual-head Intent + Risk + BIO-Slot symbolic router (`6.48 ms` p50 on 4-core CPU via `onnxruntime` + Rust `tokenizers`) |
+| `rules/clinic.yaml`, `rules/banking.yaml` | Plug-and-play compliance policy presets for Clinic/Healthcare Triage and Banking Fraud Defense (editable live without retraining) |
+| `train_decision_router.py` | Disjoint-split dual-head router trainer (`intfloat/multilingual-e5-small`, `MIT`) + lossless script vocab pruner + per-row INT8 embedding & dynamic `QUInt8` ONNX exporter |
+| `bench_decision.py` | Pure-CPU zero-PyTorch benchmark for Decision latency, held-out unseen accuracy, and live E2E WebSocket Voice→Action latency |
 | `asr_box/streaming.py` | Dual-engine causal `ChunkFormer-RNNT` streamer: GPU static CUDA Graph (`2.09 ms`) + zero-PyTorch CPU INT8 ONNX Runtime (`121 MB`, `16.4x RT` on 4 cores), RNN-T cache reuse, narrowband hold-tone + Silero VAD guard |
 | `export_streaming_onnx.py` | Zero-unfold static-gather ONNX + INT8 (`QUInt8`) exporter for causal `ChunkFormer-RNNT` (`0.99927` cosine parity) |
 | `asr_box/vad.py` | Bundled pure-ONNX Silero VAD (`MIT`, zero PyTorch dependency at inference) |

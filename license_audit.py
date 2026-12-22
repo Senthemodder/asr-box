@@ -28,6 +28,7 @@ MODEL_LICENSES = [
     {"model": "khanhld/chunkformer-rnnt-large-vie", "license": "CC-BY-4.0", "commercial_ok": True},
     {"model": "snakers4/silero-vad", "license": "MIT", "commercial_ok": True},
     {"model": "facebook/w2v-bert-2.0", "license": "MIT", "commercial_ok": True},
+    {"model": "intfloat/multilingual-e5-small", "license": "MIT", "commercial_ok": True},
 ]
 
 
