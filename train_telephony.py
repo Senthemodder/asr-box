@@ -566,16 +566,14 @@ def export_ctranslate2_int8(
     fe: WhisperFeatureExtractor,
     base_model_id: str,
     out_dir: Path,
+    quantization: str = "int8_float16",
 ) -> Path:
-    """Save HF model temporarily and convert to production CTranslate2 INT8 (`faster-whisper` compatible)."""
+    """Save HF model temporarily and convert to production CTranslate2 (`faster-whisper` compatible)."""
     import ctranslate2
 
     hf_tmp = out_dir / "_hf_export_tmp"
-    ct2_dir = out_dir / "whisper_turbo_telephony_ct2_int8"
     if hf_tmp.exists():
         shutil.rmtree(hf_tmp, ignore_errors=True)
-    if ct2_dir.exists():
-        shutil.rmtree(ct2_dir, ignore_errors=True)
 
     # Save clean fp16 HF weights for CTranslate2 converter
     model_cpu = model.to("cpu", dtype=torch.float16)
@@ -584,21 +582,26 @@ def export_ctranslate2_int8(
     fe.save_pretrained(str(hf_tmp))
 
     copy_list = [f for f in ("tokenizer.json", "preprocessor_config.json") if (hf_tmp / f).is_file()]
-    conv = ctranslate2.converters.TransformersConverter(
-        str(hf_tmp),
-        copy_files=copy_list,
+    targets = (
+        [("int8_float16", out_dir / "whisper_turbo_telephony_ct2_int8"), ("float16", out_dir / "whisper_turbo_telephony_ct2_fp16")]
+        if quantization == "both"
+        else [(quantization, out_dir / ("whisper_turbo_telephony_ct2_fp16" if quantization == "float16" else "whisper_turbo_telephony_ct2_int8"))]
     )
-    conv.convert(str(ct2_dir), quantization="int8_float16", force=True)
-    shutil.rmtree(hf_tmp, ignore_errors=True)
-
-    # Verify exported CTranslate2 loads & runs cleanly
     from faster_whisper import WhisperModel
 
-    m_chk = WhisperModel(str(ct2_dir), device="cpu", compute_type="int8", local_files_only=True)
-    del m_chk
-    sz_mb = sum(p.stat().st_size for p in ct2_dir.rglob("*") if p.is_file()) / 1e6
-    print(f"[export] Verified CTranslate2 INT8 model at {ct2_dir} ({sz_mb:.1f} MB)", flush=True)
-    return ct2_dir
+    primary_dir = targets[0][1]
+    for q_mode, ct2_dir in targets:
+        if ct2_dir.exists():
+            shutil.rmtree(ct2_dir, ignore_errors=True)
+        conv = ctranslate2.converters.TransformersConverter(str(hf_tmp), copy_files=copy_list)
+        conv.convert(str(ct2_dir), quantization=q_mode, force=True)
+        m_chk = WhisperModel(str(ct2_dir), device="cpu", compute_type="auto", local_files_only=True)
+        del m_chk
+        sz_mb = sum(p.stat().st_size for p in ct2_dir.rglob("*") if p.is_file()) / 1e6
+        print(f"[export] Verified CTranslate2 ({q_mode}) model at {ct2_dir} ({sz_mb:.1f} MB)", flush=True)
+
+    shutil.rmtree(hf_tmp, ignore_errors=True)
+    return primary_dir
 
 
 def main() -> int:
@@ -625,6 +628,8 @@ def main() -> int:
     ap.add_argument("--lora-rank", type=int, default=0, help="If >0, inject full-32-layer+decoder LoRA + unfrozen conv1/conv2 and merge 1:1 before export")
     ap.add_argument("--lora-alpha", type=float, default=128.0)
     ap.add_argument("--label-smoothing", type=float, default=0.05)
+    ap.add_argument("--ema-decay", type=float, default=0.0, help="Optional EMA weight averaging on trainable params (e.g. 0.992)")
+    ap.add_argument("--export-quant", default="int8_float16", choices=["int8_float16", "float16", "both"])
     ap.add_argument("--freeze-mid-layers", type=int, default=16, help="Used when --lora-rank 0: freeze encoder layers [0:N) (0 = full-rank all 809M params)")
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--eval-snr-db", type=float, default=12.0)
@@ -730,6 +735,9 @@ def main() -> int:
     )
 
     warmup = max(15, int(args.steps * 0.12))
+    ema_shadow: Optional[List[torch.Tensor]] = None
+    if args.ema_decay > 0.0:
+        ema_shadow = [p.detach().float().cpu().clone() for p in trainable_params]
     step = 0
     micro = 0
     running_loss = 0.0
@@ -767,6 +775,12 @@ def main() -> int:
                 torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
                 opt.step()
                 opt.zero_grad(set_to_none=True)
+                if ema_shadow is not None and step >= warmup:
+                    # Adaptive EMA ramp so early warmup weights never drag down final average
+                    d_eff = min(float(args.ema_decay), (step - warmup + 1.0) / (step - warmup + 10.0))
+                    with torch.no_grad():
+                        for sh, p in zip(ema_shadow, trainable_params):
+                            sh.mul_(d_eff).add_(p.detach().float().cpu(), alpha=1.0 - d_eff)
                 avg_l = running_loss / float(micro)
                 running_loss = 0.0
                 micro = 0
@@ -780,6 +794,13 @@ def main() -> int:
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
+    if ema_shadow is not None:
+        with torch.no_grad():
+            for sh, p in zip(ema_shadow, trainable_params):
+                p.copy_(sh.to(device=p.device, dtype=p.dtype))
+        print(f"[ema] Applied EMA averaged weights (decay={args.ema_decay}) to {len(trainable_params)} trainable tensors", flush=True)
+        del ema_shadow
+
     if args.lora_rank > 0:
         merge_lora_inplace(model)
 
@@ -787,7 +808,7 @@ def main() -> int:
     delta_bps = round((final_eval["overall_wer"] - step0["overall_wer"]) * 10000.0, 1)
     print(f"[FINAL FINE-TUNED 8kHz PSTN] overall={final_eval['overall_wer_pct']} (delta={delta_bps:+.1f} bps) | by_lang={final_eval['by_lang']}", flush=True)
 
-    ct2_dir = export_ctranslate2_int8(model, tok, fe, args.base_model, out_dir)
+    ct2_dir = export_ctranslate2_int8(model, tok, fe, args.base_model, out_dir, quantization=args.export_quant)
     ds_lic = "custom" if args.train_manifest else (
         "MIT" if args.public_dataset == "vietmed" else (
             "MIT + CC-BY-4.0" if args.public_dataset == "vietmed_en" else "CC-BY-4.0"

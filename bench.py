@@ -163,6 +163,7 @@ def main() -> int:
     ap.add_argument("--add-silence-clips", type=int, default=3, help="Append synthetic pure-silence/hold-tone clips to test hallucination resistance")
     ap.add_argument("--max-clips", type=int, default=0)
     ap.add_argument("--beam-size", type=int, default=1, help="Beam width for Whisper / custom-ct2 decoding (5 = highest accuracy)")
+    ap.add_argument("--compute-type", default="int8", choices=["int8", "float16"], help="CTranslate2 compute precision (int8 = int8_float16 on CUDA)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out-json", default="report.json")
     ap.add_argument("--out-html", default="report.html")
@@ -176,7 +177,7 @@ def main() -> int:
     lexicon = DomainLexicon.from_json(args.lexicon) if args.lexicon else None
 
     stock_eng = ASREngine(backend="stock-whisper", device=args.device, model_path=args.stock_model, cpu_threads=args.threads, use_vad=False)
-    box_eng = ASREngine(backend=args.backend, device=args.device, model_path=args.model_path, cpu_threads=args.threads, use_vad=True)
+    box_eng = ASREngine(backend=args.backend, device=args.device, compute_type=args.compute_type, model_path=args.model_path, cpu_threads=args.threads, use_vad=True)
 
     clip_rows: List[Dict[str, Any]] = []
     refs_all, stock_all, box_all = [], [], []
