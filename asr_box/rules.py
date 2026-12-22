@@ -190,10 +190,13 @@ class RulebookRegistry:
         else:
             rule = book.intents[intent_u]
 
-        # Safety hard-floor: never allow neural risk or YAML rule to downgrade a CRITICAL/HIGH risk
+        # Safety hard-floor on confident intents; on low-confidence OOS fallback, trust the policy's fallback risk
         r_neural = neural_risk.upper() if neural_risk.upper() in _RISK_ORDER else "LOW"
         r_rule = rule.risk if rule.risk in _RISK_ORDER else "LOW"
-        effective_risk = r_neural if _RISK_ORDER[r_neural] >= _RISK_ORDER[r_rule] else r_rule
+        if fallback_triggered:
+            effective_risk = r_rule
+        else:
+            effective_risk = r_neural if _RISK_ORDER[r_neural] >= _RISK_ORDER[r_rule] else r_rule
 
         missing_slots = [s for s in rule.required_slots if not norm_slots.get(s)]
 

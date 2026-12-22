@@ -6,6 +6,7 @@ Zero PyTorch, zero `transformers`, zero external network egress.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -15,6 +16,69 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 from .rules import RulebookRegistry, format_symbolic_code
+
+_PHATIC_WORDS = frozenset(
+    {
+        "alo",
+        "a",
+        "lô",
+        "dạ",
+        "vâng",
+        "ừ",
+        "ừm",
+        "ờ",
+        "à",
+        "ơi",
+        "ạ",
+        "nhé",
+        "nha",
+        "em",
+        "anh",
+        "chị",
+        "bác",
+        "cô",
+        "chú",
+        "xin",
+        "chào",
+        "nghe",
+        "rõ",
+        "không",
+        "hông",
+        "có",
+        "ai",
+        "đó",
+        "đây",
+        "được",
+        "chưa",
+        "rồi",
+        "ok",
+        "okay",
+        "hello",
+        "hi",
+        "hey",
+        "yes",
+        "yeah",
+        "yep",
+        "can",
+        "you",
+        "hear",
+        "me",
+        "test",
+        "testing",
+        "một",
+        "hai",
+        "ba",
+        "one",
+        "two",
+        "three",
+    }
+)
+_WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
+
+
+def _is_pure_phatic(text: str) -> bool:
+    words = [w.lower() for w in _WORD_RE.findall(text)]
+    return 1 <= len(words) <= 8 and all(w in _PHATIC_WORDS for w in words)
 
 
 def _softmax(x: np.ndarray) -> np.ndarray:
@@ -170,6 +234,33 @@ class SymbolicDecisionEngine:
                 "tool_call": {"tool": "none", "ready": False, "priority": "P2", "sla_seconds": 0, "missing_slots": [], "args": {}},
                 "input_text": "",
                 "timings_ms": {"router_onnx_ms": 0.0, "interpreter_cpu_ms": 0.0, "decision_total_ms": 0.0},
+            }
+
+        if _is_pure_phatic(clean):
+            t0 = time.perf_counter()
+            dom = "AUTO" if p_req == "auto" else p_req.upper()
+            dt = (time.perf_counter() - t0) * 1000.0
+            return {
+                "symbolic_code": format_symbolic_code(dom, "ACKNOWLEDGE_GREETING", "PHATIC_GREETING", "LOW", "WARM", {}),
+                "preset": p_req,
+                "domain": dom,
+                "intent": "PHATIC_GREETING",
+                "raw_intent": "PHATIC_GREETING",
+                "intent_confidence": 1.0,
+                "action": "ACKNOWLEDGE_GREETING",
+                "risk": "LOW",
+                "tone": "WARM",
+                "status": "GREETING",
+                "escalate_human": False,
+                "bypass_llm": True,
+                "sla_seconds": 0,
+                "fallback_triggered": False,
+                "slots": {},
+                "missing_slots": [],
+                "response_text": "Dạ em nghe rõ ạ. Anh/chị cần hỗ trợ thông tin gì cứ nói để hệ thống xử lý ngay nhé.",
+                "tool_call": {"tool": "none", "ready": False, "priority": "P2", "sla_seconds": 0, "missing_slots": [], "args": {}},
+                "input_text": clean,
+                "timings_ms": {"router_onnx_ms": 0.0, "interpreter_cpu_ms": round(dt, 3), "decision_total_ms": round(dt, 3)},
             }
 
         i_logits, r_logits, s_logits, offsets, mask, onnx_ms = self._run_onnx(clean)
