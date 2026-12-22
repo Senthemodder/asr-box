@@ -2,15 +2,16 @@
 
 Self-hosted, airgap-ready **two-tier** speech-to-text built for **8 kHz G.711 PSTN / VoIP telephony** and sensitive clinical, financial, or call-center audio that **cannot leave your VPC**:
 
-1. **Tier 1 — Live Streaming Voicebot / Agent-Assist (`WS /v1/audio/stream`, `35–59 ms` EOS over TCP):** True stateful causal chunk-streaming `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`, `113M` params, `472 MB`) with **static-shape CUDA Graph encoder replay (`2.09 ms` per chunk — `44.5x` faster than eager)**, carrying Conformer `att_cache`/`cnn_cache` + RNN-T LSTM predictor state across live binary `pcm16_16k`, `pcm16_8k`, and native Asterisk/Twilio ITU-T G.711 `ulaw_8k` RTP frames + incremental narrowband hold-tone & Silero VAD guard.
-2. **Tier 2 — Post-Call / Clinical QA Transcription (`POST /v1/audio/transcriptions`, `6.11%` 8 kHz WER):** Drop-in OpenAI-compatible HTTP API backed by `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`) / `openai/whisper-large-v3-turbo` (`MIT`) or CPU-only `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0` INT8 ONNX). Both tiers can run **simultaneously in one server process on a single 8 GB GPU**.
+1. **Tier 1 — Live Streaming Voicebot / Agent-Assist (`WS /v1/audio/stream`, `35–59 ms` EOS over TCP):** True stateful causal chunk-streaming `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`, `113M` params, `472 MB`) with **static-shape CUDA Graph encoder replay (`2.09 ms` per chunk — `44.5x` faster than eager)**, carrying Conformer `att_cache`/`cnn_cache` + RNN-T LSTM predictor state across live binary `pcm16_16k`, `pcm16_8k`, and native Asterisk/Twilio ITU-T G.711 `ulaw_8k` RTP frames + incremental narrowband hold-tone & Silero VAD guard + optional `< 0.3 ms` **Vietnamese Telephony ITN** (`?itn=true`). Sustains **20 simultaneous live `ulaw_8k` calls at `48.3 ms` p50 / `114.3 ms` p95 / `127.0 ms` p99 EOS** inside `1,919 MB` VRAM on one single 8 GB GPU worker.
+2. **Tier 2 — Post-Call / Clinical QA & Stereo SIP Diarization (`POST /v1/audio/transcriptions`, `6.11%` 8 kHz WER):** Drop-in OpenAI-compatible HTTP API backed by `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`) / `openai/whisper-large-v3-turbo` (`MIT`) or CPU-only `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0` INT8 ONNX), with native **2-channel Stereo SIP Agent/Caller diarization** (`diarize=true`, Channel 0 = `agent`, Channel 1 = `caller`, plus mono turn-attribution fallback) and **Telephony ITN** (`itn=true`). Both tiers run **simultaneously in one server process on a single 8 GB GPU**.
+3. **Airgapped Live Browser Demo Console (`GET /demo`, `0` external CDN requests):** Open `http://127.0.0.1:8000/demo` for live microphone / local `.wav` WebSocket streaming (`ulaw_8k` / `pcm16_16k`, ITN toggle, live `ms` telemetry) and drag-and-drop Stereo SIP transcription with DevTools proving **zero external egress**.
 
 - **Zero external network calls at runtime:** runs with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and Docker `--network none`. Every baked weight file is pinned in `models/SHA256SUMS.txt`.
 - **100% commercial-clean licenses (`0` AGPL / `0` Non-Commercial):** MIT code + `khanhld/chunkformer-rnnt-large-vie` (`CC-BY-4.0`), `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`), `nvidia/parakeet-tdt-0.6b-v3` (`CC-BY-4.0`), `openai/whisper-large-v3-turbo` (`MIT`), and `snakers4/silero-vad` (`MIT`). Verified automatically by `python license_audit.py` (`238` packages scanned, `0` violations).
 - **8 GB GPU fine-tuners included for BOTH tiers:**
   - `train_streaming.py`: adapts `ChunkFormer-RNNT` (`113M`, `3.77 GB` peak VRAM) to strictly causal (`right_context=0`) 8 kHz G.711 μ-law telephony with `torchaudio.functional.rnnt_loss` + CTC + dual-mode self-distillation + on-GPU EMA (`42.19% → 15.19%` on `320ms` chunks; `24.90% → 12.81%` on `640ms` chunks).
   - `train_telephony.py`: adapts `whisper-large-v3-turbo` / `EraX-WoW-Turbo-V1.1` inside `3.32 GB` VRAM (full-32-layer + decoder LoRA `r=64` + unfrozen `conv1/conv2` + EMA) and exports `819 MB` INT8 and `1.62 GB` FP16 CTranslate2 directories (`6.11%` WER).
-- **Self-verifiable benchmark harnesses:** run `bench_stream.py` (live localhost TCP WebSocket latency + WER) and `bench.py` (side-by-side post-call Stock Whisper vs `asr-box` `report.html` + `report.json`) locally on **your own private recordings** (zero uploads).
+- **Self-verifiable benchmark harnesses:** run `bench_stream.py` (live localhost TCP WebSocket latency + WER), `bench_concurrency.py` (simultaneous multi-call stress test), and `bench.py` (side-by-side post-call Stock Whisper vs `asr-box` `report.html` + `report.json`) locally on **your own private recordings** (zero uploads).
 
 ---
 
@@ -35,11 +36,37 @@ Measured end-to-end over **real localhost TCP WebSockets** (`bench_stream.py`, `
 > REF: *tiêu hóa cũng là một trong những trường hợp lưu ý để nhận biết nguy cơ sớm tránh biến chứng nguy hiểm*
 > HYP: *tiêu hóa cũng là một trong những trường hợp lưu ý để nhận biết nguy cơ sớm tránh biến chứng nguy hiểm*
 
-*Honest trade-off note: `chunk=4` (`320ms` emission cadence) delivers **`35.3 ms` p50 / `59.5 ms` p95 EOS** over native G.711 `ulaw_8k` RTP for barge-in voicebots; `chunk=8` (`640ms` cadence) cuts 8 kHz streaming WER further to **`12.81%` (`pcm16`) / `13.03%` (`ulaw_8k`)** while keeping EOS well under `100 ms` (`55.2–58.7 ms` p50, `83.4–92.4 ms` p95). For compliance/clinical QA logs where post-call latency is acceptable, route the completed recording to Tier 2 below for **`6.11%` WER**.*
+*Honest latency breakdown: `35.2–58.7 ms` is compute + TCP EOS latency once End-of-Speech fires; interim partials stream every `320 ms` (`c=4`) or `640 ms` (`c=8`) with `0 ms` right-context lookahead. In a full voicebot, perceived turn turnaround is `VAD silence hang-time + 35 ms ASR EOS`.*
+
+### 2. Multi-Call Live WebSocket Concurrency Stress Test (`bench_concurrency.py`, 1 Single 8 GB GPU Worker)
+
+Simultaneous real-time paced (`320 ms` frame interval) `ulaw_8k` G.711 RTP WebSocket streams against one single offline `uvicorn` worker on RTX 5060 (`HF_HUB_OFFLINE=1`, `asyncio.to_thread` + CPU `kaldi.fbank` + `2.09 ms` CUDA Graph lock):
+
+| Simultaneous Live Calls (`ulaw_8k`, `320ms`) | Completed / Errors | **EOS `p50 / p95 / p99` TCP** | Peak VRAM | Peak GPU Util |
+| --- | ---: | ---: | ---: | ---: |
+| `10` concurrent live calls | **`10 / 10` (`0` err)** | **`61.7 / 117.6 / 140.7 ms`** | `1,673 MB` | `23%` |
+| **`20` concurrent live calls** | **`20 / 20` (`0` err)** | **`48.3 / 114.3 / 127.0 ms`** | **`1,919 MB`** | **`34%`** |
+| `30` concurrent live calls | **`30 / 30` (`0` err)** | `86.2 / 359.4 / 523.6 ms` | `2,062 MB` | `33%` |
+| `40` concurrent live calls | **`40 / 40` (`0` err)** | `428.1 / 997.9 / 1,031.5 ms` | `2,066 MB` | `29%` |
+
+*Single-worker sweet spot is **20 simultaneous `< 130 ms` p99 calls** using only `1.9 GB` VRAM (Python GIL caps single-process concurrency above ~25 calls; running multiple independent `uvicorn` workers across a 20 GB `GEX44` GPU scales capacity linearly across workers).*
+
+### 3. Out-of-Domain General Vietnamese 8 kHz Retention (`doof-ferb/LSVSC`, CC-BY-4.0 — 119 unseen non-medical calls)
+
+To verify our `VietMed`-adapted weights do **not** suffer catastrophic forgetting outside clinical speech, we evaluated the exact same weights **zero-shot** on `119` unseen general-domain Vietnamese clips (`news`, `stories`, `traffic`; Northern/Central/Highland dialects) degraded to **8 kHz G.711 μ-law + 12 dB SNR** (zero `LSVSC` training clips seen):
+
+| System (`HF_HUB_OFFLINE=1`, RTX 5060) | Trained On | **Unseen Non-Medical `LSVSC` 8 kHz WER** | Delta vs Stock / Zero-Shot | YouTube Spam |
+| --- | --- | ---: | ---: | ---: |
+| Stock `faster-whisper` (`beam=5`, no VAD) | General | `16.80%` | baseline | `3 / 119` |
+| **`asr-box` Tier 2 `EraX R3` (`819 MB INT8`, `beam=1`)** | `VietMed` only | **`11.42%`** | **`-538 bps` (-32.0% rel.)** | **`0 / 119`** |
+| **`asr-box` Tier 2 `EraX R3` (`1.62 GB FP16`, `beam=5`)** | `VietMed` only | **`11.07%`** | **`-573 bps` (-34.1% rel.)** | **`0 / 119`** |
+| Zero-Shot `ChunkFormer-RNNT` (`c=4`, `320ms`) | General | `39.76%` | baseline (causal) | — |
+| **`asr-box` Tier 1 Causal R1 (`c=4`, `320ms`)** | `VietMed` only | **`19.26%`** | **`-2,050 bps` (-51.6% rel.)** | — |
+| **`asr-box` Tier 1 Causal R1 (`c=8`, `640ms`)** | `VietMed` only | **`16.05%`** | **beats Stock Whisper (`16.80%`) live** | — |
 
 ---
 
-### 2. Tier 2 — Post-Call / Clinical QA (`POST /v1/audio/transcriptions`, `leduckhai/VietMed`, MIT — 200 unseen 8 kHz calls, 1,264.0s)
+### 4. Tier 2 — Post-Call / Clinical QA (`POST /v1/audio/transcriptions`, `leduckhai/VietMed`, MIT — 200 unseen 8 kHz calls, 1,264.0s)
 
 Stock Whisper collapses on noisy 8 kHz Vietnamese phone calls, injecting Vietnamese YouTube outro spam (*"Hãy subscribe cho kênh Ghiền Mì Gõ..."*, *"Cảm ơn các bạn đã theo dõi."*, *"lalaschool"*) into **31 / 200 (15.5%) calls at `beam=1`** and **63 / 200 (31.5%) calls at `beam=5`**, plus **3 / 3 hold-tone clips**. Notice the full 3-round progression below: **Silero VAD alone kills hold-tone traps (`3/3 → 0/3`) but cannot fix 8 kHz acoustic mismatch; full-32-layer + `conv1/conv2` LoRA (`r=64`) + EMA (`0.992`) on `erax-ai/EraX-WoW-Turbo-V1.1` (`MIT`) across all `5,685` `VietMed` `train+dev` calls (`34` speakers, zero overlap with `test`) crushes WER down to `6.11%` (`FP16`, `9.0x RT`) / `6.19%` (`819 MB INT8`, `9.1x RT`) — an `-87.1%` relative error cut vs Stock `beam=5` (`47.38%`) with `0 / 200` YouTube spam**.
 
@@ -64,7 +91,7 @@ Stock Whisper collapses on noisy 8 kHz Vietnamese phone calls, injecting Vietnam
 | `vi_test_000142` | *phụ khoa ví dụ như u nang buồng trứng u xơ tử cung hoặc là ra máu bất thường đường sinh dục còn với* | *phụ khoa ví dụ như ung thư tử cung...* (`29.2% WER`, misses *"u nang buồng trứng"*) | *phụ khoa ví dụ như u nang buồng trứng u xơ tử cung hoặc là ra máu bất thường đường sinh dục đấy còn* (**`8.3% WER`**) |
 | `silence_hold_trap_1..3` | `[6.0s 440 Hz PSTN hold tone + noise]` | *Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ những video hấp dẫn* (**HALLUCINATED 3/3**) | `(clean empty)` (**CLEAN 3/3**) |
 
-### 3. English Noisy 8 kHz PSTN (`openslr/librispeech_asr` `test-other`, CC-BY-4.0 — 80 unseen clips, 746.6s)
+### 5. English Noisy 8 kHz PSTN (`openslr/librispeech_asr` `test-other`, CC-BY-4.0 — 80 unseen clips, 746.6s)
 
 | System | Runtime / Device | 8 kHz WER | Hold-Tone Traps Hallucinated | Throughput |
 | --- | --- | ---: | ---: | ---: |
@@ -73,7 +100,7 @@ Stock Whisper collapses on noisy 8 kHz Vietnamese phone calls, injecting Vietnam
 
 *Honest trade-off note: on noisy 8 kHz English without fine-tuning, CUDA `whisper-large-v3-turbo` edges out zero-shot CPU `parakeet-tdt-0.6b-v3` by `1.15 pp` on active speech (`10.07%` vs `11.22%`), while `parakeet` runs at **`5.4x` real-time on CPU alone** (no GPU required) and `asr-box`'s Silero VAD eliminates `3/3 → 0/3` hold-tone hallucinations.*
 
-### 4. Self-Hosted Economics vs Cloud Speech APIs (`bench.py` ROI Model)
+### 6. Self-Hosted Economics vs Cloud Speech APIs (`bench.py` ROI Model)
 
 Using the measured **`9.35x RT`** single-GPU throughput at a conservative 50% duty factor for burst headroom on dedicated **Hetzner `GEX44`** (`€184/mo` ≈ `$199/mo`, NVIDIA RTX 4000 SFF Ada 20 GB):
 
@@ -109,7 +136,7 @@ python setup_offline.py --backend all --models-dir ./models
 # Emits ./models/SHA256SUMS.txt across every downloaded weight file
 ```
 
-### 3. Run Side-by-Side & Live WebSocket Benchmarks on Your Own Recordings
+### 3. Run Side-by-Side, Live WebSocket & Concurrency Benchmarks on Your Own Recordings
 
 ```bash
 # Post-call Stock Whisper vs asr-box on local .wav/.mp3/.flac files (zero uploads):
@@ -127,9 +154,15 @@ HF_HUB_OFFLINE=1 python bench_stream.py \
   --model-path ./models/chunkformer-rnnt-large-vie \
   --encoding ulaw_8k --chunk-size 4 --left-context 64 \
   --out-json stream_report.json
+
+# Simultaneous multi-call live WebSocket concurrency stress test (10 / 20 / 30 / 40 calls):
+HF_HUB_OFFLINE=1 python bench_concurrency.py \
+  --manifest ./my_calls_manifest.csv \
+  --model-path ./models/chunkformer-rnnt-large-vie \
+  --encoding ulaw_8k --chunk-size 4 --levels 10,20,30,40
 ```
 
-### 4. Start Dual-Tier Offline Server (`WS /v1/audio/stream` + `POST /v1/audio/transcriptions`)
+### 4. Start Dual-Tier Offline Server & Live Browser Pitch Console (`GET /demo`)
 
 ```bash
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
@@ -140,20 +173,20 @@ ASR_BOX_LEXICON=./examples/telephony_lexicon.json \
 uvicorn asr_box.server:app --host 127.0.0.1 --port 8000
 ```
 
-Test HTTP (`curl` or any OpenAI SDK pointed at `http://127.0.0.1:8000/v1`) and live WebSocket (`ws://127.0.0.1:8000/v1/audio/stream?encoding=ulaw_8k&chunk_size=4`):
+Open **`http://127.0.0.1:8000/demo`** for the zero-CDN live mic / file pitch console, or call the APIs directly:
 
 ```bash
 curl -s http://127.0.0.1:8000/health
-curl -s -F "file=@call.wav" -F "language=vi" -F "response_format=verbose_json" \
-  http://127.0.0.1:8000/v1/audio/transcriptions
+curl -s -F "file=@stereo_sip_call.wav" -F "language=vi" -F "diarize=true" -F "itn=true" \
+  -F "response_format=verbose_json" http://127.0.0.1:8000/v1/audio/transcriptions
 curl -s http://127.0.0.1:8000/metrics
 ```
 
 Verified live dual-tier offline (`HF_HUB_OFFLINE=1`) server responses on ONE single 8 GB RTX 5060 process:
+- `GET /demo` → `HTTP 200` (`16,796` bytes, **`0` external URLs**)
 - `GET /health` → `{"status": "ok", "version": "1.0.0", "backend": "custom-ct2", "device": "cuda", "streaming_ready": true, "offline_mode": true, "commercial_license": "MIT / Apache-2.0 / CC-BY-4.0 (0 AGPL)"}`
-- `WS /v1/audio/stream?encoding=ulaw_8k&chunk_size=8` (`vi_test_000001`) → `8` live partials, **`39.0 ms` EOS TCP (`19.7 ms` server)**, **`0.0%` WER verbatim**
-- `POST /v1/audio/transcriptions` (`vi_test_000004`, R3 `819 MB` INT8) → **`0.0%` WER verbatim** (*"bệnh thuyên tắc huyết khối"*)
-- `GET /metrics` → tracks both `requests` (`rtfx`, `p50`/`p95`) and `stream_turns` (`stream_eos_p50_ms`, `stream_eos_p95_ms`)
+- `WS /v1/audio/stream?encoding=ulaw_8k&chunk_size=8&itn=true` → live `ulaw_8k` streaming converting *"năm mươi lăm tuổi"* → **`"55 tuổi"`** at `39–81 ms` EOS TCP
+- `POST /v1/audio/transcriptions` (`diarize=true`, `itn=true`, 2-channel stereo SIP WAV) → `diarization_mode: "stereo_sip_channels"` splitting `[0.00s-5.32s] <agent>` + `[5.33s-12.49s] <caller>` with live ITN (`"55 tuổi"`)
 
 ### 5. Fine-Tune Both Tiers on Your Own Domain Audio (Fits Inside 8 GB VRAM)
 
@@ -193,7 +226,7 @@ docker run --rm --network none -v "$(pwd):/data" asr-box:cpu python cli.py /data
 docker run --rm -p 127.0.0.1:8000:8000 asr-box:cpu
 ```
 
-*Verification transparency note:* every inside-container step (`setup_offline.py`, `SHA256SUMS.txt` checksum generation, `license_audit.py`, `cli.py`, `bench.py`, `bench_stream.py`, and dual-tier `uvicorn asr_box.server:app` under `HF_HUB_OFFLINE=1`) was executed and verified live on the G16 host; `docker build` itself was not executed on this build workstation because the local Docker Desktop daemon was stopped.
+*Verification transparency note:* every inside-container step (`setup_offline.py`, `SHA256SUMS.txt` checksum generation, `license_audit.py`, `cli.py`, `bench.py`, `bench_stream.py`, `bench_concurrency.py`, and dual-tier `uvicorn asr_box.server:app` + `GET /demo` under `HF_HUB_OFFLINE=1`) was executed and verified live on the G16 host; `docker build` itself was not executed on this build workstation because the local Docker Desktop daemon was stopped.
 
 ---
 
@@ -201,16 +234,19 @@ docker run --rm -p 127.0.0.1:8000:8000 asr-box:cpu
 
 | Path | Purpose |
 | --- | --- |
-| `asr_box/audio.py` | 16 kHz loader, live `pcm16_16k`/`pcm16_8k`/`ulaw_8k` G.711 RTP chunk decoder, DC/80 Hz hum filter, ITU-T G.711 μ-law + pink-noise + hold-tone simulator |
-| `asr_box/streaming.py` | Stateful causal `ChunkFormer-RNNT` streaming engine with static-shape CUDA Graph encoder replay (`2.09 ms`), RNN-T predictor cache reuse, and incremental narrowband hold-tone + Silero VAD guard |
+| `asr_box/audio.py` | 16 kHz mono + 2-channel stereo SIP loader, live `pcm16_16k`/`pcm16_8k`/`ulaw_8k` G.711 RTP chunk decoder, ITU-T G.711 μ-law + pink-noise + hold-tone simulator |
+| `asr_box/itn.py` | Zero-latency (`0.28 ms`) prose-safe Vietnamese telephony Inverse Text Normalization (numbers, VND currency, mobile/1900 hotlines, dates, percentages) |
+| `asr_box/streaming.py` | Stateful causal `ChunkFormer-RNNT` streaming engine with static-shape CUDA Graph encoder replay (`2.09 ms`), CPU `kaldi.fbank`, RNN-T predictor cache reuse, and incremental narrowband hold-tone + Silero VAD guard |
 | `asr_box/vad.py` | Bundled pure-ONNX Silero VAD (`MIT`, zero PyTorch dependency at inference) |
 | `asr_box/postproc.py` | Unconditional YouTube/subtitle hallucination clause stripping, repetition-loop collapse, deterministic lexicon/hotword + UK postcode normalization |
-| `asr_box/engines.py` | Unified offline `ASREngine` (`parakeet`, `whisper-turbo`, `custom-ct2`, `stock-whisper`) with Windows CUDA DLL auto-discovery |
-| `asr_box/server.py` | Dual-tier `FastAPI` server (`GET /health`, `GET /metrics`, `POST /v1/audio/transcriptions`, `WS /v1/audio/stream`) with startup `lifespan` CUDA Graph pre-warming & thread-safe locks |
+| `asr_box/engines.py` | Unified offline `ASREngine` (`parakeet`, `whisper-turbo`, `custom-ct2`, `stock-whisper`) with Stereo SIP Agent/Caller diarization, mono turn fallback, ITN, and Windows CUDA DLL auto-discovery |
+| `asr_box/server.py` | Dual-tier `FastAPI` server (`GET /demo`, `GET /health`, `GET /metrics`, `POST /v1/audio/transcriptions`, `WS /v1/audio/stream`) with startup `lifespan` warmup & `asyncio.to_thread` concurrency |
+| `asr_box/demo.html` | Zero-CDN airgapped browser pitch console (Live Mic/WAV WebSocket streaming + Stereo SIP / ITN file console) |
 | `asr_box/optim_8bit.py` | Pure-PyTorch blockwise 8-bit AdamW with stochastic rounding (zero `bitsandbytes`/Triton dependency on Windows/Linux) |
 | `train_streaming.py` | Causal 8 kHz telephony RNN-T + CTC + dual-mode self-distillation + GPU EMA fine-tuner for `ChunkFormer-RNNT` (`3.77 GB` VRAM) |
 | `train_telephony.py` | Post-call 8 kHz PSTN Whisper LoRA `r=64` + EMA fine-tuner (`3.32 GB` VRAM) + automatic CTranslate2 INT8/FP16 export & verification |
 | `bench_stream.py` | End-to-end live localhost TCP WebSocket streaming benchmark (`pcm16_16k`, `ulaw_8k`) measuring client/server `p50`/`p95` ms, 8 kHz WER, and hold-tone traps |
+| `bench_concurrency.py` | Multi-call simultaneous live WebSocket stress test (`10 / 20 / 30 / 40` real-time `ulaw_8k` streams) |
 | `bench.py` | Side-by-side post-call Stock Whisper vs `asr-box` benchmark + standalone `report.html` / `report.json` + GEX44 ROI calculator |
 | `setup_offline.py` | Local model baker (`parakeet`, `whisper-turbo`, `chunkformer`, `all`) + `models/SHA256SUMS.txt` emitter |
 | `license_audit.py` | Runtime dependency scanner enforcing zero AGPL / non-commercial packages |

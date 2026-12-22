@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .audio import SAMPLE_RATE
+from .itn import apply_telephony_itn
 from .postproc import DomainLexicon, apply_domain_postproc
 from .vad import detect_speech_chunks
 
@@ -251,6 +252,7 @@ class ChunkFormerStreamingEngine:
         left_context_size: int = 64,
         right_context_size: int = 0,
         lexicon: Optional[DomainLexicon] = None,
+        apply_itn: bool = False,
     ) -> "ChunkFormerStreamSession":
         return ChunkFormerStreamSession(
             engine=self,
@@ -258,6 +260,7 @@ class ChunkFormerStreamingEngine:
             left_context_size=left_context_size,
             right_context_size=right_context_size,
             lexicon=lexicon,
+            apply_itn=apply_itn,
         )
 
 
@@ -271,12 +274,14 @@ class ChunkFormerStreamSession:
         left_context_size: int = 64,
         right_context_size: int = 0,
         lexicon: Optional[DomainLexicon] = None,
+        apply_itn: bool = False,
     ) -> None:
         self.eng = engine
         self.chunk_size = max(2, int(chunk_size))
         self.left_context_size = max(16, int(left_context_size))
         self.right_context_size = max(0, int(right_context_size))
         self.lexicon = lexicon
+        self.apply_itn = bool(apply_itn)
 
         # Exact forward_parallel_chunk framing math:
         #   step = chunk_size * subsampling
@@ -392,8 +397,8 @@ class ChunkFormerStreamSession:
         seg = self._pcm_buf[:need_samp]
         self._pcm_buf = self._pcm_buf[n_frames * self.frame_shift_samp :]
 
-        # ChunkFormer was trained on int16-scaled float32 waveforms ([-32768, 32767])
-        wf = torch.from_numpy(seg * 32768.0).to(device=self.eng.device, dtype=torch.float32).unsqueeze(0)
+        # Extract Kaldi 80-bin fbank on CPU (releases GIL & scales across concurrent streams without contending on CUDA)
+        wf = torch.from_numpy(seg * 32768.0).to(dtype=torch.float32).unsqueeze(0)
         fb = kaldi.fbank(
             wf,
             num_mel_bins=self.eng.num_mel_bins,
@@ -403,7 +408,7 @@ class ChunkFormerStreamSession:
             energy_floor=0.0,
             sample_frequency=float(SAMPLE_RATE),
         )
-        return fb.to(dtype=self.eng.dtype)
+        return fb.to(device=self.eng.device, dtype=self.eng.dtype, non_blocking=True)
 
     def _decode_encoder_frames(self, enc_out: Any, max_symbols_per_step: int = 6) -> List[int]:
         """Incremental greedy RNN-T (or CTC) decoding over new encoder frames while preserving predictor state."""
@@ -490,7 +495,8 @@ class ChunkFormerStreamSession:
         if not self._tokens:
             return ""
         raw = self.eng._class2str(self._tokens, self.eng.char_dict).strip()
-        return apply_domain_postproc(raw, lexicon=self.lexicon, speech_ratio=1.0)
+        txt = apply_domain_postproc(raw, lexicon=self.lexicon, speech_ratio=1.0)
+        return apply_telephony_itn(txt) if (self.apply_itn and txt) else txt
 
     def push_audio(self, wav_16k: np.ndarray) -> Optional[StreamEvent]:
         """Ingest a live PCM chunk; whenever >= 1 streaming chunk is ready, step caches and emit partial event."""

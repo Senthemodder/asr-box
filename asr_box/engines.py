@@ -6,11 +6,12 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from .audio import SAMPLE_RATE, normalize_telephony_audio
+from .itn import apply_telephony_itn
 from .postproc import DomainLexicon, apply_domain_postproc
 from .vad import detect_speech_chunks
 
@@ -47,6 +48,7 @@ class Segment:
     start: float
     end: float
     text: str
+    speaker: Optional[str] = None
 
 
 @dataclass
@@ -156,6 +158,8 @@ class ASREngine:
         language: Optional[str] = None,
         lexicon: Optional[DomainLexicon] = None,
         beam_size: int = 1,
+        apply_itn: bool = False,
+        speaker_label: Optional[str] = None,
     ) -> TranscriptionResult:
         t0 = time.perf_counter()
         dur_s = len(wav_16k) / float(SAMPLE_RATE)
@@ -211,8 +215,10 @@ class ASREngine:
             for ch in chunks:
                 txt = str(self._model.recognize(ch.audio, sample_rate=SAMPLE_RATE) or "").strip()
                 txt = apply_domain_postproc(txt, lexicon=lexicon, speech_ratio=speech_ratio)
+                if apply_itn and txt:
+                    txt = apply_telephony_itn(txt)
                 if txt:
-                    segs.append(Segment(round(ch.start_s, 2), round(ch.end_s, 2), txt))
+                    segs.append(Segment(round(ch.start_s, 2), round(ch.end_s, 2), txt, speaker=speaker_label))
         else:
             prompt = lexicon.as_initial_prompt() if lexicon else None
             hotwords_str = " ".join(lexicon.hotwords[:50]) if (lexicon and lexicon.hotwords) else None
@@ -233,8 +239,10 @@ class ASREngine:
                     det_lang = getattr(info, "language", "auto")
                 for s in raw_segs:
                     txt = apply_domain_postproc(s.text, lexicon=lexicon, speech_ratio=speech_ratio)
+                    if apply_itn and txt:
+                        txt = apply_telephony_itn(txt)
                     if txt:
-                        segs.append(Segment(round(ch.start_s + s.start, 2), round(ch.start_s + s.end, 2), txt))
+                        segs.append(Segment(round(ch.start_s + s.start, 2), round(ch.start_s + s.end, 2), txt, speaker=speaker_label))
 
         full_text = " ".join(s.text for s in segs).strip()
         dt = time.perf_counter() - t0
@@ -248,3 +256,67 @@ class ASREngine:
             rtf=round(dt / max(dur_s, 1e-6), 4),
             speech_ratio=round(speech_ratio, 4),
         )
+
+    def transcribe_diarized(
+        self,
+        channels_16k: List[np.ndarray],
+        language: Optional[str] = None,
+        lexicon: Optional[DomainLexicon] = None,
+        beam_size: int = 1,
+        apply_itn: bool = False,
+        channel_labels: Tuple[str, str] = ("agent", "caller"),
+    ) -> TranscriptionResult:
+        """Transcribe stereo SIP (Channel 0=Agent, Channel 1=Caller) or mono call with turn attribution."""
+        t0 = time.perf_counter()
+        if len(channels_16k) >= 2:
+            r0 = self.transcribe(
+                channels_16k[0], language=language, lexicon=lexicon, beam_size=beam_size,
+                apply_itn=apply_itn, speaker_label=channel_labels[0],
+            )
+            r1 = self.transcribe(
+                channels_16k[1], language=language, lexicon=lexicon, beam_size=beam_size,
+                apply_itn=apply_itn, speaker_label=channel_labels[1],
+            )
+            merged = sorted(r0.segments + r1.segments, key=lambda s: (s.start, s.end))
+            dur_s = max(r0.duration_s, r1.duration_s)
+            dt = time.perf_counter() - t0
+            lines = [f"[{s.speaker}] {s.text}" for s in merged if s.text]
+            return TranscriptionResult(
+                text="\n".join(lines),
+                segments=merged,
+                engine=self.backend,
+                language=r0.language if r0.language != "auto" else r1.language,
+                duration_s=round(dur_s, 3),
+                elapsed_s=round(dt, 4),
+                rtf=round(dt / max(dur_s, 1e-6), 4),
+                speech_ratio=round(max(r0.speech_ratio, r1.speech_ratio), 4),
+                meta={"diarization_mode": "stereo_sip_channels"},
+            )
+
+        # Mono fallback: pause-gap + spectral centroid turn attribution (0 gated weights)
+        wav = channels_16k[0]
+        res = self.transcribe(wav, language=language, lexicon=lexicon, beam_size=beam_size, apply_itn=apply_itn)
+        if not res.segments:
+            res.meta["diarization_mode"] = "mono_pause_turns"
+            return res
+        cur_spk = 0
+        prev_end = res.segments[0].start
+        prev_cent: Optional[float] = None
+        tagged: List[Segment] = []
+        for seg in res.segments:
+            s0 = max(0, int(seg.start * SAMPLE_RATE))
+            s1 = min(len(wav), max(s0 + 256, int(seg.end * SAMPLE_RATE)))
+            sl = wav[s0:s1]
+            spec = np.abs(np.fft.rfft(sl)) + 1e-9
+            freqs = np.fft.rfftfreq(len(sl), d=1.0 / SAMPLE_RATE)
+            cent = float(np.sum(freqs * spec) / np.sum(spec))
+            gap = seg.start - prev_end
+            if prev_cent is not None and (gap >= 0.75 or (gap >= 0.35 and abs(cent - prev_cent) > 280.0)):
+                cur_spk = 1 - cur_spk
+            tagged.append(Segment(seg.start, seg.end, seg.text, speaker=f"speaker_{cur_spk}"))
+            prev_end = seg.end
+            prev_cent = cent
+        res.segments = tagged
+        res.text = "\n".join(f"[{s.speaker}] {s.text}" for s in tagged if s.text)
+        res.meta["diarization_mode"] = "mono_pause_turns"
+        return res

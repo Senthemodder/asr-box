@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>asr-box — Zero-Egress Live Telephony ASR Console</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --card: #121826;
+    --border: #22304a;
+    --text: #e6edf7;
+    --muted: #8ea0bc;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.45; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--border); background: #0f1523;
+  }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+  .brand span { color: var(--accent); }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; font-family: var(--mono); font-size: 12px; }
+  .pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); }
+  .pill.ok { border-color: #1f5134; color: var(--ok); background: #0d2218; }
+  .pill.accent { border-color: #164e63; color: var(--accent); background: #0b2230; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px; padding: 20px 24px; max-width: 1440px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+  h2 { margin: 0; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+  h2 small { font-family: var(--mono); font-size: 11px; color: var(--accent); font-weight: 500; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  select, input[type="text"], input[type="file"] {
+    background: #0b101b; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px; font-size: 13px; font-family: var(--sans);
+  }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+  button {
+    background: var(--accent); color: #05111c; border: 0; border-radius: 8px;
+    padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+  button.danger { background: var(--danger); color: #fff; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat { background: #0b101b; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .stat .v { font-family: var(--mono); font-size: 16px; font-weight: 700; margin-top: 2px; color: var(--text); }
+  .transcript {
+    min-height: 170px; max-height: 360px; overflow-y: auto; background: #070b12;
+    border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    font-size: 15px; white-space: pre-wrap; word-break: break-word;
+  }
+  .partial { color: var(--accent); }
+  .seg { padding: 6px 0; border-bottom: 1px solid #162033; }
+  .seg:last-child { border-bottom: 0; }
+  .spk {
+    display: inline-block; font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+    border-radius: 4px; margin-right: 8px; background: #172554; color: #93c5fd;
+  }
+  .spk.caller, .spk.speaker_1 { background: #14532d; color: #86efac; }
+  .ts { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-right: 8px; }
+  .note { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span>asr-box</span> Zero-Egress Telephony ASR Console</div>
+  <div class="pills">
+    <span id="p-offline" class="pill">CHECKING /health...</span>
+    <span id="p-backend" class="pill">backend: --</span>
+    <span id="p-stream" class="pill">stream: --</span>
+    <span id="p-lic" class="pill ok">MIT / Apache-2.0 / CC-BY-4.0</span>
+  </div>
+</header>
+
+<main>
+  <!-- Tier 1: Live WebSocket Streaming -->
+  <section class="card">
+    <h2>Tier 1 — Live Streaming Voicebot <small>WS /v1/audio/stream</small></h2>
+    <div class="controls">
+      <select id="ws-enc">
+        <option value="ulaw_8k" selected>ulaw_8k (G.711 RTP)</option>
+        <option value="pcm16_16k">pcm16_16k (Wideband)</option>
+      </select>
+      <select id="ws-chunk">
+        <option value="4" selected>chunk=4 (320ms)</option>
+        <option value="8">chunk=8 (640ms)</option>
+      </select>
+      <label class="chk"><input id="ws-itn" type="checkbox" checked> Telephony ITN (CRM digits)</label>
+    </div>
+    <div class="controls">
+      <button id="btn-mic-start">Start Live Mic</button>
+      <button id="btn-mic-stop" class="danger" disabled>Stop &amp; Finalize (EOS)</button>
+      <label class="note" style="margin-left:auto">Or stream local WAV live:</label>
+      <input id="ws-file" type="file" accept=".wav,audio/*" style="max-width:210px">
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">Chunk TCP</div><div id="st-chunk" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">EOS &rarr; Final</div><div id="st-eos" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">Server EOS</div><div id="st-srv" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">Audio Sent</div><div id="st-dur" class="v">0.0s</div></div>
+    </div>
+    <div id="ws-out" class="transcript"><span class="note">Press "Start Live Mic" or pick a local .wav to stream live binary frames over WebSocket with zero external egress...</span></div>
+  </section>
+
+  <!-- Tier 2: Post-Call / Stereo SIP Clinical QA -->
+  <section class="card">
+    <h2>Tier 2 — Post-Call QA &amp; Stereo SIP Diarization <small>POST /v1/audio/transcriptions</small></h2>
+    <div class="controls">
+      <input id="t2-file" type="file" accept=".wav,.flac,.mp3,.ogg,audio/*">
+      <select id="t2-lang">
+        <option value="vi" selected>vi (Vietnamese)</option>
+        <option value="en">en (English)</option>
+        <option value="">auto</option>
+      </select>
+      <label class="chk"><input id="t2-diarize" type="checkbox" checked> Stereo / Speaker Diarize</label>
+      <label class="chk"><input id="t2-itn" type="checkbox" checked> Telephony ITN</label>
+    </div>
+    <div class="controls">
+      <input id="t2-prompt" type="text" placeholder="Optional domain hotwords (e.g. thuyên tắc huyết khối, Vietcombank)" style="flex:1;min-width:220px">
+      <button id="btn-t2-run">Transcribe Offline</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">Elapsed</div><div id="t2-ms" class="v">-- ms</div></div>
+      <div class="stat"><div class="k">Speed</div><div id="t2-rtfx" class="v">--x RT</div></div>
+      <div class="stat"><div class="k">Duration</div><div id="t2-dur" class="v">-- s</div></div>
+      <div class="stat"><div class="k">Mode</div><div id="t2-mode" class="v">--</div></div>
+    </div>
+    <div id="t2-out" class="transcript"><span class="note">Upload any mono or 2-channel stereo SIP recording (Left=Agent, Right=Caller). Inspect DevTools Network tab to confirm 0 external calls.</span></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function refreshHealth() {
+  try {
+    const r = await fetch("/health");
+    const h = await r.json();
+    $("p-offline").textContent = h.offline_mode ? "OFFLINE ZERO-EGRESS" : "LOCAL SERVER";
+    $("p-offline").className = "pill " + (h.offline_mode ? "ok" : "accent");
+    $("p-backend").textContent = `tier2: ${h.backend} (${h.device})`;
+    $("p-stream").textContent = h.streaming_ready ? "tier1: streaming READY" : "tier1: disabled";
+    $("p-stream").className = "pill " + (h.streaming_ready ? "ok" : "");
+  } catch (e) {
+    $("p-offline").textContent = "SERVER OFFLINE";
+  }
+}
+refreshHealth();
+
+function downsampleLinear(buf, inRate, outRate) {
+  if (inRate === outRate) return buf;
+  const ratio = inRate / outRate;
+  const outLen = Math.floor(buf.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(buf.length - 1, i0 + 1);
+    const frac = pos - i0;
+    out[i] = buf[i0] * (1 - frac) + buf[i1] * frac;
+  }
+  return out;
+}
+
+function encodePCM16(f32) {
+  const ab = new ArrayBuffer(f32.length * 2);
+  const view = new DataView(ab);
+  for (let i = 0; i < f32.length; i++) {
+    const s = Math.max(-1, Math.min(1, f32[i]));
+    view.setInt16(i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  return new Uint8Array(ab);
+}
+
+function linearToUlawByte(sample) {
+  let pcm = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
+  const sign = pcm < 0 ? 0x80 : 0x00;
+  let mag = Math.min(Math.abs(pcm) + 0x84, 32767);
+  let exp = 0;
+  for (let e = 7; e > 0; e--) {
+    if (mag >= (1 << (e + 7))) { exp = e; break; }
+  }
+  const mant = (mag >> (exp + 3)) & 0x0F;
+  return (~(sign | (exp << 4) | mant)) & 0xFF;
+}
+
+function encodeUlaw8k(f32_16k) {
+  const f8 = downsampleLinear(f32_16k, 16000, 8000);
+  const u8 = new Uint8Array(f8.length);
+  for (let i = 0; i < f8.length; i++) u8[i] = linearToUlawByte(f8[i]);
+  return u8;
+}
+
+let ws = null, audioCtx = null, mediaStream = null, procNode = null, pcmQueue = [];
+let lastSendTs = 0, eosSendTs = 0, committedText = "";
+
+function wsEndpointUrl() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const enc = $("ws-enc").value;
+  const c = $("ws-chunk").value;
+  const itn = $("ws-itn").checked ? "true" : "false";
+  return `${proto}://${location.host}/v1/audio/stream?encoding=${enc}&chunk_size=${c}&left_context=64&itn=${itn}`;
+}
+
+function renderStreamText(partial, isFinal) {
+  const box = $("ws-out");
+  if (isFinal) {
+    committedText = (committedText ? committedText + "\n" : "") + (partial || "(silence / hold-tone filtered)");
+    box.textContent = committedText;
+  } else {
+    box.innerHTML = (committedText ? committedText.replace(/</g, "&lt;") + "\n" : "") +
+      `<span class="partial">${(partial || "").replace(/</g, "&lt;")}</span>`;
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+$("btn-mic-start").onclick = async () => {
+  try {
+    $("ws-out").textContent = "";
+    committedText = "";
+    ws = new WebSocket(wsEndpointUrl());
+    ws.binaryType = "arraybuffer";
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+    ws.onmessage = (m) => {
+      const ev = JSON.parse(m.data);
+      const now = performance.now();
+      if (ev.type === "partial") {
+        if (lastSendTs) $("st-chunk").textContent = (now - lastSendTs).toFixed(1) + " ms";
+        $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
+        renderStreamText(ev.text, false);
+      } else if (ev.type === "final") {
+        if (eosSendTs) $("st-eos").textContent = (now - eosSendTs).toFixed(1) + " ms";
+        $("st-srv").textContent = (ev.eos_latency_ms || 0).toFixed(1) + " ms";
+        $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
+        renderStreamText(ev.text, true);
+      }
+    };
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(mediaStream);
+    procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+    const frameSamp = parseInt($("ws-chunk").value, 10) * 80 * 16;
+    const enc = $("ws-enc").value;
+    pcmQueue = [];
+    procNode.onaudioprocess = (e) => {
+      if (!ws || ws.readyState !== 1) return;
+      const f16 = downsampleLinear(e.inputBuffer.getChannelData(0), audioCtx.sampleRate, 16000);
+      for (let i = 0; i < f16.length; i++) pcmQueue.push(f16[i]);
+      while (pcmQueue.length >= frameSamp) {
+        const seg = new Float32Array(pcmQueue.splice(0, frameSamp));
+        const bytes = enc === "ulaw_8k" ? encodeUlaw8k(seg) : encodePCM16(seg);
+        lastSendTs = performance.now();
+        ws.send(bytes.buffer);
+      }
+    };
+    src.connect(procNode);
+    procNode.connect(audioCtx.destination);
+    $("btn-mic-start").disabled = true;
+    $("btn-mic-stop").disabled = false;
+  } catch (err) {
+    $("ws-out").textContent = "Mic / WebSocket error: " + err;
+  }
+};
+
+$("btn-mic-stop").onclick = () => {
+  if (procNode) { procNode.disconnect(); procNode = null; }
+  if (mediaStream) { mediaStream.getTracks().forEach((t) => t.stop()); mediaStream = null; }
+  if (audioCtx) { audioCtx.close(); audioCtx = null; }
+  if (ws && ws.readyState === 1) {
+    eosSendTs = performance.now();
+    ws.send(JSON.stringify({ event: "eos" }));
+    setTimeout(() => { if (ws) { ws.close(); ws = null; } }, 600);
+  }
+  $("btn-mic-start").disabled = false;
+  $("btn-mic-stop").disabled = true;
+};
+
+$("ws-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $("ws-out").textContent = "Decoding local audio for live WebSocket streaming...";
+  committedText = "";
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+  const f16 = downsampleLinear(decoded.getChannelData(0), decoded.sampleRate, 16000);
+  ctx.close();
+
+  const enc = $("ws-enc").value;
+  const c = parseInt($("ws-chunk").value, 10);
+  const frameMs = c * 80;
+  const frameSamp = frameMs * 16;
+  const sock = new WebSocket(wsEndpointUrl());
+  sock.binaryType = "arraybuffer";
+  await new Promise((res, rej) => { sock.onopen = res; sock.onerror = rej; });
+  let sendTs = 0, eosTs = 0;
+  sock.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    const now = performance.now();
+    if (ev.type === "partial") {
+      if (sendTs) $("st-chunk").textContent = (now - sendTs).toFixed(1) + " ms";
+      $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
+      renderStreamText(ev.text, false);
+    } else if (ev.type === "final") {
+      if (eosTs) $("st-eos").textContent = (now - eosTs).toFixed(1) + " ms";
+      $("st-srv").textContent = (ev.eos_latency_ms || 0).toFixed(1) + " ms";
+      $("st-dur").textContent = (ev.audio_s || 0).toFixed(1) + "s";
+      renderStreamText(ev.text, true);
+      sock.close();
+    }
+  };
+  for (let pos = 0; pos < f16.length; pos += frameSamp) {
+    const seg = f16.subarray(pos, Math.min(f16.length, pos + frameSamp));
+    const bytes = enc === "ulaw_8k" ? encodeUlaw8k(seg) : encodePCM16(seg);
+    sendTs = performance.now();
+    sock.send(bytes.buffer);
+    await new Promise((r) => setTimeout(r, Math.min(frameMs, 160)));
+  }
+  eosTs = performance.now();
+  sock.send(JSON.stringify({ event: "eos" }));
+};
+
+$("btn-t2-run").onclick = async () => {
+  const file = $("t2-file").files[0];
+  if (!file) { $("t2-out").textContent = "Select a local audio file first."; return; }
+  $("btn-t2-run").disabled = true;
+  $("t2-out").textContent = "Transcribing locally (zero egress)...";
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    if ($("t2-lang").value) fd.append("language", $("t2-lang").value);
+    if ($("t2-prompt").value.trim()) fd.append("prompt", $("t2-prompt").value.trim());
+    fd.append("response_format", "verbose_json");
+    fd.append("diarize", $("t2-diarize").checked ? "true" : "false");
+    fd.append("itn", $("t2-itn").checked ? "true" : "false");
+    const t0 = performance.now();
+    const r = await fetch("/v1/audio/transcriptions", { method: "POST", body: fd });
+    const data = await r.json();
+    const dt = performance.now() - t0;
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    $("t2-ms").textContent = dt.toFixed(0) + " ms";
+    const rtf = (data.asr_box && data.asr_box.rtf) || 0;
+    $("t2-rtfx").textContent = rtf > 0 ? (1 / rtf).toFixed(1) + "x RT" : "--";
+    $("t2-dur").textContent = (data.duration || 0).toFixed(1) + "s";
+    $("t2-mode").textContent = (data.asr_box && data.asr_box.diarization_mode) || "mono";
+    if (data.segments && data.segments.length) {
+      $("t2-out").innerHTML = data.segments.map((s) => {
+        const spk = s.speaker ? `<span class="spk ${s.speaker}">${s.speaker}</span>` : "";
+        return `<div class="seg"><span class="ts">${s.start.toFixed(2)}s–${s.end.toFixed(2)}s</span>${spk}${(s.text || "").replace(/</g, "&lt;")}</div>`;
+      }).join("");
+    } else {
+      $("t2-out").textContent = data.text || "(silence / hold-tone filtered)";
+    }
+  } catch (err) {
+    $("t2-out").textContent = "Error: " + err;
+  } finally {
+    $("btn-t2-run").disabled = false;
+  }
+};
+</script>
+</body>
+</html>

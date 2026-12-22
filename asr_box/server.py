@@ -1,6 +1,7 @@
 """Drop-in OpenAI-compatible offline ASR HTTP server (`POST /v1/audio/transcriptions`)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -13,10 +14,10 @@ from typing import Any, Deque, Dict, Optional
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from . import __version__
-from .audio import decode_pcm_chunk, load_audio_16k
+from .audio import decode_pcm_chunk, load_audio_16k, load_audio_channels_16k
 from .engines import ASREngine
 from .postproc import DomainLexicon
 
@@ -149,6 +150,13 @@ def metrics() -> Dict[str, Any]:
     }
 
 
+@app.get("/demo", response_class=HTMLResponse)
+def demo_console() -> HTMLResponse:
+    """Zero-CDN airgapped browser pitch console (Live Mic WS + Drag-and-Drop Stereo QA)."""
+    html_path = Path(__file__).with_name("demo.html")
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcribe_openai_compat(
     file: UploadFile = File(...),
@@ -156,13 +164,18 @@ async def transcribe_openai_compat(
     language: Optional[str] = Form(default=None),
     prompt: Optional[str] = Form(default=None),
     response_format: str = Form(default="json"),
+    itn: bool = Form(default=False),
+    diarize: bool = Form(default=False),
 ):
-    """Drop-in replacement for OpenAI `POST /v1/audio/transcriptions`."""
+    """Drop-in replacement for OpenAI `POST /v1/audio/transcriptions` with optional ITN & Stereo SIP diarization."""
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty audio upload")
     try:
-        wav, _ = load_audio_16k(raw)
+        if diarize:
+            channels, _ = load_audio_channels_16k(raw)
+        else:
+            wav, _ = load_audio_16k(raw)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Unsupported or unreadable audio file: {exc}")
 
@@ -180,7 +193,10 @@ async def transcribe_openai_compat(
             )
 
     beam_size = max(1, int(os.environ.get("ASR_BOX_BEAM_SIZE", "1")))
-    res = eng.transcribe(wav, language=language or None, lexicon=lex, beam_size=beam_size)
+    if diarize:
+        res = eng.transcribe_diarized(channels, language=language or None, lexicon=lex, beam_size=beam_size, apply_itn=itn)
+    else:
+        res = eng.transcribe(wav, language=language or None, lexicon=lex, beam_size=beam_size, apply_itn=itn)
     _STATS["requests"] += 1
     _STATS["audio_seconds"] += res.duration_s
     _STATS["compute_seconds"] += res.elapsed_s
@@ -196,10 +212,22 @@ async def transcribe_openai_compat(
                 "duration": res.duration_s,
                 "text": res.text,
                 "segments": [
-                    {"id": i, "start": s.start, "end": s.end, "text": s.text}
+                    {
+                        "id": i,
+                        "start": s.start,
+                        "end": s.end,
+                        "text": s.text,
+                        **({"speaker": s.speaker} if s.speaker else {}),
+                    }
                     for i, s in enumerate(res.segments)
                 ],
-                "asr_box": {"engine": res.engine, "rtf": res.rtf, "speech_ratio": res.speech_ratio},
+                "asr_box": {
+                    "engine": res.engine,
+                    "rtf": res.rtf,
+                    "speech_ratio": res.speech_ratio,
+                    "itn": itn,
+                    **res.meta,
+                },
             }
         )
     return JSONResponse({"text": res.text})
@@ -211,8 +239,9 @@ async def stream_telephony_ws(
     encoding: str = "pcm16_16k",
     chunk_size: int = 4,
     left_context: int = 64,
+    itn: bool = False,
 ):
-    """Low-latency (<100ms EOS) stateful streaming WebSocket for live Asterisk/RTP/voicebot audio.
+    """Low-latency (<60ms EOS) stateful streaming WebSocket for live Asterisk/RTP/voicebot audio.
 
     Client sends:
       - Binary frames: raw PCM16 (`pcm16_16k`, `pcm16_8k`) or ITU-T G.711 mu-law (`ulaw_8k`) bytes
@@ -234,6 +263,7 @@ async def stream_telephony_ws(
         left_context_size=left_context,
         right_context_size=0,
         lexicon=_LEXICON,
+        apply_itn=itn,
     )
     try:
         while True:
@@ -242,8 +272,11 @@ async def stream_telephony_ws(
                 break
             raw_bytes = msg.get("bytes")
             if raw_bytes is not None:
-                wav_16k = decode_pcm_chunk(raw_bytes, encoding=encoding)
-                ev = session.push_audio(wav_16k)
+                def _process_chunk(payload: bytes):
+                    wav_16k = decode_pcm_chunk(payload, encoding=encoding)
+                    return session.push_audio(wav_16k)
+
+                ev = await asyncio.to_thread(_process_chunk, raw_bytes)
                 if ev is not None:
                     await ws.send_json(
                         {
@@ -264,7 +297,7 @@ async def stream_telephony_ws(
                     cmd = {"event": raw_text.strip().lower()}
                 ev_name = str(cmd.get("event") or "").lower()
                 if ev_name in ("eos", "end", "finalize"):
-                    fin = session.finalize(run_vad_guard=True)
+                    fin = await asyncio.to_thread(session.finalize, True)
                     _STATS["stream_turns"] += 1
                     _STATS["stream_eos_latencies_ms"].append(fin.latency_ms)
                     await ws.send_json(

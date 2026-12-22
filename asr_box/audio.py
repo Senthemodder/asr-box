@@ -49,6 +49,24 @@ def decode_pcm_chunk(raw: bytes, encoding: str = "pcm16_16k") -> np.ndarray:
     return np.ascontiguousarray(np.frombuffer(raw[:n], dtype="<i2").astype(np.float32) / 32768.0)
 
 
+def load_audio_channels_16k(source: Union[str, Path, bytes]) -> Tuple[list[np.ndarray], int]:
+    """Load 1-channel (mono) or 2-channel (stereo SIP Agent/Caller) 16 kHz float32 waveforms."""
+    if isinstance(source, (bytes, bytearray)):
+        wav, sr = sf.read(io.BytesIO(source), dtype="float32", always_2d=True)
+    else:
+        wav, sr = sf.read(str(source), dtype="float32", always_2d=True)
+    sr = int(sr)
+    n_ch = wav.shape[1]
+    raw_channels = [wav[:, c] for c in range(min(n_ch, 2))] if n_ch == 2 else [wav.mean(axis=1)]
+    out: list[np.ndarray] = []
+    for ch in raw_channels:
+        if sr != SAMPLE_RATE and len(ch) > 0:
+            g = math.gcd(sr, SAMPLE_RATE)
+            ch = resample_poly(ch, SAMPLE_RATE // g, sr // g).astype(np.float32)
+        out.append(np.ascontiguousarray(ch, dtype=np.float32))
+    return out, SAMPLE_RATE
+
+
 def load_audio_16k(source: Union[str, Path, bytes]) -> Tuple[np.ndarray, int]:
     """Load mono 16 kHz float32 waveform from file path or raw audio bytes."""
     if isinstance(source, (bytes, bytearray)):
